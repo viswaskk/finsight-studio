@@ -6,55 +6,33 @@ Parses HDFC Credit Cards/Bank Statements, ICICI Credit Cards, and SBI Savings Ac
 
 import argparse
 import csv
-from datetime import datetime
-import getpass
-import json
 import os
 import re
 import sys
-from typing import List, Dict, Any, Optional, Union, Pattern, Set
+from datetime import datetime
+from re import Pattern
+from typing import Any
 
 import pypdf
 
-
-class Transaction:
-    """Represents a standardized transaction record parsed from bank or credit statements."""
-    
-    def __init__(
-        self, 
-        date: Optional[datetime] = None, 
-        description: str = "", 
-        points: int = 0, 
-        amount: float = 0.0, 
-        card: str = "Unknown", 
-        account_type: str = "credit"
-    ) -> None:
-        self.date: datetime = date or datetime(1970, 1, 1)
-        self.description: str = description
-        self.points: int = points
-        self.amount: float = amount
-        self.card: str = card
-        self.account_type: str = account_type
-        self.balance: Optional[float] = None
-
-    def __repr__(self) -> str:
-        return (
-            f"Transaction(date={self.date.strftime('%Y-%m-%d %H:%M')}, "
-            f"description={self.description!r}, points={self.points}, "
-            f"amount={self.amount}, card={self.card!r}, "
-            f"account_type={self.account_type!r})"
-        )
-
+from finsight.config import (
+    categorize_transaction,
+    is_bill_payment,
+    load_card_mappings,
+    resolve_password,
+)
+from finsight.config import load_categories as _load_categories
+from finsight.models import Transaction
 
 # Standard date format templates observed in PDF statements
-DATE_FORMATS: List[str] = [
+DATE_FORMATS: list[str] = [
     "%d/%m/%Y| %H:%M",   # Domestic HDFC Infinia: "19/10/2025| 00:57"
     "%d/%m/%Y | %H:%M",  # International HDFC Infinia: "26/09/2025 | 13:33"
     "%d/%m/%Y %H:%M:%S", # Old formats with seconds
 ]
 
 
-def parse_transaction_date(s: str) -> Optional[datetime]:
+def parse_transaction_date(s: str) -> datetime | None:
     """Attempts to parse a date string into a datetime object using known formats."""
     for fmt in DATE_FORMATS:
         try:
@@ -67,7 +45,7 @@ def parse_transaction_date(s: str) -> Optional[datetime]:
         return None
 
 
-def parse_amount(s: str, is_credit: bool) -> Optional[float]:
+def parse_amount(s: str, is_credit: bool) -> float | None:
     """Parses amount string to float, setting negative values for debits/spends."""
     clean = s.replace('₹', '').replace('\u20b9', '').replace(',', '').strip()
     if not clean:
@@ -77,7 +55,7 @@ def parse_amount(s: str, is_credit: bool) -> Optional[float]:
         num_str = clean[1:].strip()
     else:
         num_str = clean
-    
+
     try:
         amt = float(num_str)
         return amt if is_credit else -amt
@@ -85,7 +63,7 @@ def parse_amount(s: str, is_credit: bool) -> Optional[float]:
         return None
 
 
-def parse_points(s: str) -> Optional[int]:
+def parse_points(s: str) -> int | None:
     """Extracts reward points earned or reversed in a transaction."""
     clean = s.replace("+ ", "+").replace("- ", "-").strip()
     try:
@@ -95,7 +73,7 @@ def parse_points(s: str) -> Optional[int]:
 
 
 # Text tokens indicating the end of the transaction ledger list in statements
-SECTION_TERMINATORS: Set[str] = {
+SECTION_TERMINATORS: set[str] = {
     "Eligible for EMI",
     "Eligible for",
     "TRANSACTIONS",
@@ -139,7 +117,7 @@ def is_foreign_currency(text: str) -> bool:
     return text.startswith(FOREIGN_CURRENCY_PREFIXES)
 
 
-SKIPPABLE_SYMBOLS: Set[str] = {"+", "C", "₹", "l", "•", "●", "Cr"}
+SKIPPABLE_SYMBOLS: set[str] = {"+", "C", "₹", "l", "•", "●", "Cr"}
 
 
 def is_skippable_symbol(text: str) -> bool:
@@ -149,7 +127,7 @@ def is_skippable_symbol(text: str) -> bool:
 
 class ParserState:
     """Manages tokenizing state-machine during custom coordinate-free PDF parsing."""
-    
+
     def __init__(self, debug: bool = False) -> None:
         self.in_transactions: bool = False
         self.past_header: bool = False
@@ -158,10 +136,10 @@ class ParserState:
         self.has_amount: bool = False
         self.is_credit: bool = False
         self.transaction: Transaction = Transaction()
-        self.desc_parts: List[str] = []
+        self.desc_parts: list[str] = []
         self.debug: bool = debug
 
-    def flush_transaction(self, transactions: List[Transaction], reason: str = "") -> None:
+    def flush_transaction(self, transactions: list[Transaction], reason: str = "") -> None:
         """Commits the currently parsed transaction into the output collector list."""
         if self.in_row and self.transaction.description:
             if self.desc_parts:
@@ -169,7 +147,7 @@ class ParserState:
             transactions.append(self.transaction)
             if self.debug:
                 print(f"=== EMIT ({reason}): {self.transaction} ===", file=sys.stderr)
-        
+
     def start_new_transaction(self, date: datetime) -> None:
         """Initializes state for parsing a new transaction record."""
         self.transaction = Transaction(date=date)
@@ -191,7 +169,7 @@ class ParserState:
 DATE_RE: Pattern[str] = re.compile(r"^(?P<date>\d{2}/\d{2}/\d{4}(?:\s*\|\s*\d{2}:\d{2}|\s+\d{2}:\d{2}:\d{2})?)(?:\s+(?P<rest>.*))?$")
 MERGED_POINTS_AMOUNT_RE: Pattern[str] = re.compile(r"^([-+]?\s*\d+)\s+([-+]?[\d,]+\.\d{2}(?:\s*Cr|\s*\+)?)$", re.IGNORECASE)
 
-HDFC_PRODUCTS: Dict[str, str] = {
+HDFC_PRODUCTS: dict[str, str] = {
     "infinia": "Infinia",
     "diners black": "Diners Black",
     "diners club": "Diners Club",
@@ -204,7 +182,7 @@ HDFC_PRODUCTS: Dict[str, str] = {
     "swiggy": "Swiggy",
 }
 
-ICICI_PRODUCTS: Dict[str, str] = {
+ICICI_PRODUCTS: dict[str, str] = {
     "amazon pay": "Amazon Pay ICICI",
     "amazon": "Amazon Pay ICICI",
     "coral": "Coral",
@@ -216,38 +194,20 @@ ICICI_PRODUCTS: Dict[str, str] = {
 }
 
 
-def load_card_mappings(path: Optional[str]) -> Dict[str, str]:
-    """Loads card/account custom names mappings from JSON."""
-    if not path:
-        return {}
-    if not os.path.exists(path):
-        fallback = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", os.path.basename(path))
-        if os.path.exists(fallback):
-            path = fallback
-        else:
-            return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        print(f"Warning: Could not load cards mapping from {path}: {e}", file=sys.stderr)
-        return {}
-
-
 def detect_card_details(
-    first_page_text: str, 
-    filename: str, 
-    cards_mapping: Optional[Dict[str, str]] = None
-) -> Dict[str, Any]:
+    first_page_text: str,
+    filename: str,
+    cards_mapping: dict[str, str] | None = None
+) -> dict[str, Any]:
     """
     Analyzes statement text and filename to identify issuer, account number, and card product.
     Returns a unified metadata dictionary.
     """
     if cards_mapping is None:
         cards_mapping = {}
-        
+
     text_lower = first_page_text.lower()
-    
+
     # 1. Detect Issuer Bank
     issuer = "Unknown"
     if "hdfc bank" in text_lower or "hdfcbank" in text_lower:
@@ -264,19 +224,13 @@ def detect_card_details(
             issuer = "ICICI"
         elif "sbi" in fn_lower:
             issuer = "SBI"
-            
+
     # 2. Extract Account / Card Identifier
     card_id_from_fn = os.path.basename(filename).split('_')[0]
-    
-    if issuer == "Unknown" and card_id_from_fn:
-        if card_id_from_fn.startswith(("4854", "0036", "6529")):
-            issuer = "HDFC"
-        elif card_id_from_fn.startswith("4315"):
-            issuer = "ICICI"
-    
+
     last_4 = None
     card_number = None
-    
+
     # Regex targeting account/card sequences
     card_pattern = re.compile(
         r'(?:card\s*no(?:.|\s+)?|card\s*number|credit\s*card\s*number|account\s*number|account\s*no(?:.|\s+)?|saving\s*account\s*number|a/c\s*no(?:.|\s+)?|statement\s*for\s*card)\s*(?::|is|-|\s)?\s*([0-9X\* -]{10,22})',
@@ -290,7 +244,7 @@ def detect_card_details(
                 card_number = cleaned_num
                 last_4 = cleaned_num[-4:]
                 break
-                
+
     if not last_4:
         general_card_pat = re.compile(r'\b(?:[34560]\d{3}[ -]?[\dX\*]{4,10}[ -]?[\dX\*]{2,4}|[34560][\dX\*]{13,15})\b')
         gen_matches = general_card_pat.findall(first_page_text)
@@ -301,14 +255,14 @@ def detect_card_details(
                     card_number = cleaned
                     last_4 = cleaned[-4:]
                     break
-                    
+
     if not last_4 and card_id_from_fn:
         card_number = card_id_from_fn
         last_4 = card_id_from_fn[-4:] if len(card_id_from_fn) > 4 else card_id_from_fn
-            
+
     if not last_4:
         last_4 = "Unknown"
-        
+
     # 3. Detect Bank Product Type
     product = "Card"
     if issuer == "HDFC":
@@ -330,7 +284,7 @@ def detect_card_details(
             product = "Amazon Pay ICICI"
     elif issuer == "SBI":
         product = "Savings Account"
-        
+
     # 4. Resolve Card custom naming overrides
     card_name = None
     if cards_mapping:
@@ -340,7 +294,7 @@ def detect_card_details(
             card_name = cards_mapping[card_id_from_fn]
         elif last_4 in cards_mapping:
             card_name = cards_mapping[last_4]
-            
+
     if not card_name:
         if issuer == "ICICI" and product == "Amazon Pay ICICI":
             card_name = f"Amazon Pay ICICI (*{last_4})"
@@ -350,7 +304,7 @@ def detect_card_details(
             card_name = f"{issuer} {product} (*{last_4})"
         else:
             card_name = f"{issuer} {product}"
-            
+
     return {
         "issuer": issuer,
         "card_number": card_number,
@@ -361,15 +315,15 @@ def detect_card_details(
 
 
 def parse_hdfc_bank(
-    reader: pypdf.PdfReader, 
-    password: str, 
-    cardholder_name: str, 
-    card_name: str, 
+    reader: pypdf.PdfReader,
+    password: str,
+    cardholder_name: str,
+    card_name: str,
     debug: bool = False
-) -> List[Transaction]:
+) -> list[Transaction]:
     """Parses HDFC Savings/Current Account statements, reconstructing credit/debit directions."""
-    opening_balance: Optional[float] = None
-    
+    opening_balance: float | None = None
+
     # Find the Opening Balance
     for page in reader.pages:
         text = page.extract_text()
@@ -396,8 +350,8 @@ def parse_hdfc_bank(
         if debug:
             print(f"Found HDFC bank Opening Balance: {opening_balance}", file=sys.stderr)
 
-    raw_txs: List[Transaction] = []
-    
+    raw_txs: list[Transaction] = []
+
     date_re = re.compile(r"^(?P<date>\d{2}/\d{2}/\d{2})(?:\s+(?P<rest>.*))?$")
     full_row_re = re.compile(
         r"^(?P<desc>.*?)\s+(?P<ref>\S+)\s+(?P<val_date>\d{2}/\d{2}/\d{2})\s+"
@@ -419,26 +373,26 @@ def parse_hdfc_bank(
     for page_idx, page in enumerate(reader.pages):
         text = page.extract_text()
         lines = text.split('\n')
-        
+
         in_transactions = False
-        active_tx: Optional[Transaction] = None
-        desc_parts: List[str] = []
-        
+        active_tx: Transaction | None = None
+        desc_parts: list[str] = []
+
         for line_idx, line in enumerate(lines):
             line = line.strip()
             if not line:
                 continue
-                
+
             if "Date Narration Chq./Ref.No. Value Dt" in line:
                 in_transactions = True
                 continue
-                
+
             if not in_transactions:
                 if page_idx > 0 and line_idx < 15:
                     in_transactions = True
                 else:
                     continue
-                    
+
             should_terminate = False
             for term in terminators:
                 if term in line or line.startswith(term):
@@ -452,7 +406,7 @@ def parse_hdfc_bank(
                     desc_parts.clear()
                 in_transactions = False
                 continue
-                
+
             date_match = date_re.match(line)
             if date_match:
                 if active_tx:
@@ -460,15 +414,15 @@ def parse_hdfc_bank(
                     raw_txs.append(active_tx)
                     active_tx = None
                     desc_parts.clear()
-                    
+
                 dt_str = date_match.group("date")
                 try:
                     dt = datetime.strptime(dt_str, "%d/%m/%y")
                 except ValueError:
                     continue
-                
+
                 active_tx = Transaction(date=dt, card=card_name)
-                
+
                 rest = date_match.group("rest")
                 if rest:
                     rest = rest.strip()
@@ -497,7 +451,7 @@ def parse_hdfc_bank(
                             pass
                     else:
                         desc_parts.append(line)
-                        
+
         if active_tx:
             active_tx.description = " ".join(desc_parts).strip()
             raw_txs.append(active_tx)
@@ -506,7 +460,7 @@ def parse_hdfc_bank(
 
     # Deduce positive vs negative transaction direction based on running balance
     prev_balance = opening_balance
-    final_txs: List[Transaction] = []
+    final_txs: list[Transaction] = []
     for tx in raw_txs:
         if tx.balance is None:
             if debug:
@@ -520,32 +474,37 @@ def parse_hdfc_bank(
             tx.amount = abs(tx.amount)
         prev_balance = tx.balance
         final_txs.append(tx)
-        
+
     return final_txs
 
 
+def _extract_visitor_tokens(page: Any) -> list[str]:
+    texts: list[str] = []
+
+    def visitor(text: str, cm: Any, tm: Any, font_dict: Any, font_size: Any) -> None:
+        t = text.strip()
+        if t:
+            texts.append(t)
+
+    page.extract_text(visitor_text=visitor)
+    return texts
+
+
 def parse_hdfc(
-    reader: pypdf.PdfReader, 
-    cardholder_name: str, 
-    card_name: str, 
+    reader: pypdf.PdfReader,
+    cardholder_name: str,
+    card_name: str,
     debug: bool = False
-) -> List[Transaction]:
+) -> list[Transaction]:
     """Parses standard HDFC credit card statements (e.g. Infinia, Diners Black)."""
-    transactions: List[Transaction] = []
-    
-    for page_idx, page in enumerate(reader.pages):
+    transactions: list[Transaction] = []
+
+    for _page_idx, page in enumerate(reader.pages):
         state = ParserState(debug=debug)
-        texts: List[str] = []
-        
-        def visitor(text: str, cm: Any, tm: Any, font_dict: Any, font_size: Any) -> None:
-            t = text.strip()
-            if t:
-                texts.append(t)
-                
-        page.extract_text(visitor_text=visitor)
-        
+        texts = _extract_visitor_tokens(page)
+
         # Normalize text segments to split merged points and amounts
-        processed_texts: List[str] = []
+        processed_texts: list[str] = []
         for text in texts:
             match = DATE_RE.match(text)
             if match:
@@ -566,7 +525,7 @@ def parse_hdfc(
                 else:
                     processed_texts.append(text)
         texts = processed_texts
-        
+
         for idx, text in enumerate(texts):
             if text.endswith("+") and len(text) > 1:
                 state.is_credit = True
@@ -577,15 +536,15 @@ def parse_hdfc(
 
             if debug:
                 print(f"{idx}: {repr(text)}", file=sys.stderr)
-                
+
             if text in ("Domestic Transactions", "International Transactions"):
                 state.in_transactions = True
                 state.past_header = False
                 continue
-                
+
             if not state.in_transactions:
                 continue
-                
+
             if not state.past_header:
                 if (cardholder_name.upper() in text.upper()) or text == "PI" or text.endswith(" PI") or text.endswith("PI"):
                     state.past_header = True
@@ -593,43 +552,43 @@ def parse_hdfc(
                     if debug:
                         print(f"=== PAST HEADER (trigger: {text}) ===", file=sys.stderr)
                 continue
-                
+
             if state.skip_next_non_date:
                 state.skip_next_non_date = False
                 if parse_transaction_date(text) is None:
                     if debug:
                         print(f"=== SKIP CARDHOLDER NAME: {text} ===", file=sys.stderr)
                     continue
-                    
+
             if is_section_terminator(text):
                 state.flush_transaction(transactions, "section end")
                 state.exit_section()
                 continue
-                
+
             dt = parse_transaction_date(text)
             if dt is not None:
                 state.flush_transaction(transactions, "new date")
                 state.start_new_transaction(dt)
                 state.transaction.card = card_name
                 continue
-                
+
             if not state.in_row:
                 continue
-                
+
             if is_skippable_symbol(text):
                 if text == "+":
                     state.is_credit = True
                 elif text == "Cr":
                     state.transaction.amount = abs(state.transaction.amount)
                 continue
-                
+
             if is_page_number(text) or is_page_header(text):
                 continue
-                
+
             if is_foreign_currency(text):
                 state.desc_parts.append(text)
                 continue
-                
+
             if "." in text:
                 amt = parse_amount(text, state.is_credit)
                 if amt is not None:
@@ -637,42 +596,42 @@ def parse_hdfc(
                     state.has_amount = True
                     state.is_credit = False
                     continue
-                    
+
             pts = parse_points(text)
             if pts is not None:
                 state.transaction.points = pts
                 continue
-                
+
             if state.has_amount:
                 if debug:
                     print(f"=== SKIP POST-AMOUNT TEXT: {text} ===", file=sys.stderr)
                 continue
-                
+
             state.desc_parts.append(text)
             if not state.transaction.description:
                 state.transaction.description = text
-                
+
         state.flush_transaction(transactions, "page end")
-        
+
     return transactions
 
 
-def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) -> List[Transaction]:
+def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) -> list[Transaction]:
     """Parses standard ICICI credit card statements (e.g. Amazon Pay ICICI)."""
     START_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\d{11})\s*(.*)$")
     END_RE = re.compile(r"^(.*?)\s*(-?\d+)\s+([\d,]+\.\d{2})(?:\s+(CR))?$")
-    
-    transactions: List[Transaction] = []
-    current_tx: Optional[Dict[str, Any]] = None
-    
-    for page_idx, page in enumerate(reader.pages):
+
+    transactions: list[Transaction] = []
+    current_tx: dict[str, Any] | None = None
+
+    for _page_idx, page in enumerate(reader.pages):
         text = page.extract_text()
         lines = text.split('\n')
         for line in lines:
             line = line.strip()
             if not line:
                 continue
-                
+
             start_match = START_RE.match(line)
             if start_match:
                 if current_tx:
@@ -685,11 +644,11 @@ def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) ->
                         card=current_tx['card']
                     ))
                     current_tx = None
-                    
+
                 date_str = start_match.group(1)
                 rest = start_match.group(3).strip()
                 date_obj = datetime.strptime(date_str, "%d/%m/%Y")
-                
+
                 end_match = END_RE.match(rest)
                 if end_match:
                     desc = end_match.group(1).strip()
@@ -699,7 +658,7 @@ def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) ->
                     amount = float(amt_str)
                     if not is_credit:
                         amount = -amount
-                    
+
                     transactions.append(Transaction(
                         date=date_obj,
                         description=desc,
@@ -728,7 +687,7 @@ def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) ->
                         amount = float(amt_str)
                         if not is_credit:
                             amount = -amount
-                            
+
                         desc = " ".join(current_tx['desc_parts']).strip()
                         transactions.append(Transaction(
                             date=current_tx['date'],
@@ -740,7 +699,7 @@ def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) ->
                         current_tx = None
                     else:
                         current_tx['desc_parts'].append(line)
-                        
+
     if current_tx:
         desc = " ".join(current_tx['desc_parts']).strip()
         transactions.append(Transaction(
@@ -750,11 +709,11 @@ def parse_icici(reader: pypdf.PdfReader, card_name: str, debug: bool = False) ->
             amount=current_tx['amount'],
             card=current_tx['card']
         ))
-        
+
     return transactions
 
 
-def resolve_sbi_card_name(acc_num: str, cards_mapping: Optional[Dict[str, str]] = None) -> str:
+def resolve_sbi_card_name(acc_num: str, cards_mapping: dict[str, str] | None = None) -> str:
     """Resolves a custom name override for an SBI account number."""
     last_4 = acc_num[-4:] if len(acc_num) >= 4 else acc_num
     card_name = None
@@ -769,26 +728,26 @@ def resolve_sbi_card_name(acc_num: str, cards_mapping: Optional[Dict[str, str]] 
 
 
 def parse_sbi_monthly_statements(
-    reader: pypdf.PdfReader, 
-    cards_mapping: Optional[Dict[str, str]] = None, 
+    reader: pypdf.PdfReader,
+    cards_mapping: dict[str, str] | None = None,
     debug: bool = False
-) -> List[Transaction]:
+) -> list[Transaction]:
     """Parses SBI Format A statements (standard monthly statements)."""
-    transactions: List[Transaction] = []
+    transactions: list[Transaction] = []
     current_account = "SBI Account"
     DATE_RE_SBI = re.compile(r"^\d{2}-\d{2}-\d{2}$")
-    
+
     for page_idx, page in enumerate(reader.pages):
         text = page.extract_text()
         lines = text.split('\n')
-        
+
         i = 0
         while i < len(lines):
             line = lines[i].strip()
             if not line:
                 i += 1
                 continue
-                
+
             if line == "TRANSACTION DETAILS":
                 if i + 2 < len(lines) and lines[i+1].strip() == "SAVING ACCOUNT":
                     acc_num = lines[i+2].strip()
@@ -797,12 +756,12 @@ def parse_sbi_monthly_statements(
                         print(f"Found SBI account section: {current_account} on Page {page_idx+1}", file=sys.stderr)
                     i += 3
                     continue
-            
+
             parts = line.split(None, 1)
             if parts and len(parts) == 2:
                 date_part = parts[0]
                 rest = parts[1]
-                
+
                 if DATE_RE_SBI.match(date_part):
                     sub_parts = rest.rsplit(None, 3)
                     if len(sub_parts) == 4:
@@ -810,10 +769,10 @@ def parse_sbi_monthly_statements(
                         try:
                             credit_val = float(credit_str.replace(',', '')) if credit_str != '0' else 0.0
                             debit_val = float(debit_str.replace(',', '')) if debit_str != '0' else 0.0
-                            
+
                             amount = credit_val if credit_val > 0 else -debit_val
                             dt = datetime.strptime(date_part, "%d-%m-%y")
-                            
+
                             tx = Transaction(
                                 date=dt,
                                 description=desc_part,
@@ -832,24 +791,24 @@ def parse_sbi_monthly_statements(
 
 
 def parse_sbi_custom_statements(
-    reader: pypdf.PdfReader, 
-    cards_mapping: Optional[Dict[str, str]] = None, 
+    reader: pypdf.PdfReader,
+    cards_mapping: dict[str, str] | None = None,
     debug: bool = False
-) -> List[Transaction]:
+) -> list[Transaction]:
     """Parses SBI Format B statements (custom date-range statement downloads)."""
-    transactions: List[Transaction] = []
+    transactions: list[Transaction] = []
     current_account = "SBI Account"
-    
+
     DOUBLE_DATE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\d{2}/\d{2}/\d{4})(?:\s+(.*))?$")
     AMOUNT_LINE_RE = re.compile(r"^(\S+)\s+(\S+)\s+(\S+)\s+([\d,]+\.\d{2})$")
-    
-    active_tx: Optional[Transaction] = None
-    desc_parts: List[str] = []
-    
+
+    active_tx: Transaction | None = None
+    desc_parts: list[str] = []
+
     for page_idx, page in enumerate(reader.pages):
         text = page.extract_text()
         lines = text.split('\n')
-        
+
         if page_idx == 1: # Read Account Number from Page 2
             for i, line in enumerate(lines):
                 if ":Account Number" in line:
@@ -859,18 +818,18 @@ def parse_sbi_custom_statements(
                         if debug:
                             print(f"Found SBI account: {current_account}", file=sys.stderr)
                         break
-                        
+
         i = 0
         while i < len(lines):
             line = lines[i].strip()
             if not line:
                 i += 1
                 continue
-                
+
             if "STATEMENT OF ACCOUNT" in line or "State Bank of India" in line or "Page no." in line or "Statement Summary" in line:
                 i += 1
                 continue
-                
+
             double_date_match = DOUBLE_DATE_RE.match(line)
             if double_date_match:
                 if active_tx:
@@ -878,27 +837,27 @@ def parse_sbi_custom_statements(
                     transactions.append(active_tx)
                     active_tx = None
                     desc_parts.clear()
-                    
+
                 date_str = double_date_match.group(1)
                 dt = datetime.strptime(date_str, "%d/%m/%Y")
                 rest = double_date_match.group(3)
-                
+
                 active_tx = Transaction(
                     date=dt,
                     card=current_account,
                     points=0
                 )
                 desc_parts.clear()
-                
+
                 if rest:
                     sub_parts = rest.rsplit(None, 4)
                     if len(sub_parts) == 5 and AMOUNT_LINE_RE.match(" ".join(sub_parts[1:])):
                         desc_part = sub_parts[0]
                         cheque, debit_str, credit_str, balance_str = sub_parts[1:]
-                        
+
                         credit_val = float(credit_str.replace(',', '')) if credit_str != '-' else 0.0
                         debit_val = float(debit_str.replace(',', '')) if debit_str != '-' else 0.0
-                        
+
                         active_tx.amount = credit_val if credit_val > 0 else -debit_val
                         active_tx.description = desc_part
                         transactions.append(active_tx)
@@ -909,7 +868,7 @@ def parse_sbi_custom_statements(
                         desc_parts.append(rest)
                 i += 1
                 continue
-                
+
             if active_tx:
                 amount_match = AMOUNT_LINE_RE.match(line)
                 if amount_match:
@@ -917,7 +876,7 @@ def parse_sbi_custom_statements(
                     if (debit_str == '-' or '.' in debit_str) and (credit_str == '-' or '.' in credit_str):
                         credit_val = float(credit_str.replace(',', '')) if credit_str != '-' else 0.0
                         debit_val = float(debit_str.replace(',', '')) if debit_str != '-' else 0.0
-                        
+
                         active_tx.amount = credit_val if credit_val > 0 else -debit_val
                         active_tx.description = " ".join(desc_parts).strip()
                         transactions.append(active_tx)
@@ -930,22 +889,22 @@ def parse_sbi_custom_statements(
                 else:
                     desc_parts.append(line)
             i += 1
-            
+
     return transactions
 
 
 def parse_sbi(
-    reader: pypdf.PdfReader, 
-    cards_mapping: Optional[Dict[str, str]] = None, 
+    reader: pypdf.PdfReader,
+    cards_mapping: dict[str, str] | None = None,
     debug: bool = False
-) -> List[Transaction]:
+) -> list[Transaction]:
     """Orchestrates and auto-detects which SBI parser to run on the statement."""
     first_page_text = ""
     if len(reader.pages) > 0:
         first_page_text = reader.pages[0].extract_text()
-        
+
     is_format_b = "relationship summary" in first_page_text.lower() or "cif number" in first_page_text.lower()
-    
+
     if is_format_b:
         if debug:
             print("Detected SBI Custom Statement format (Format B)", file=sys.stderr)
@@ -957,23 +916,23 @@ def parse_sbi(
 
 
 def parse_pdf(
-    path: str, 
-    cardholder_name: str, 
-    password: str, 
-    cards_mapping: Optional[Dict[str, str]] = None, 
+    path: str,
+    cardholder_name: str,
+    password: str,
+    cards_mapping: dict[str, str] | None = None,
     debug: bool = False
-) -> List[Transaction]:
+) -> list[Transaction]:
     """Main interface to decrypt, recognize issuer, and extract PDF bank or credit card statement."""
     reader = pypdf.PdfReader(path)
     if reader.is_encrypted:
         decrypted = False
-        
+
         # Safe parsing of multi-passwords list
         password_str = str(password or "")
         passwords = [p.strip() for p in re.split(r'[,;]', password_str) if p.strip()]
         if not passwords:
             passwords = [""]
-            
+
         for base_pwd in passwords:
             for pwd in [base_pwd, base_pwd.lower(), base_pwd.upper()]:
                 try:
@@ -984,22 +943,22 @@ def parse_pdf(
                     pass
             if decrypted:
                 break
-                
+
         if not decrypted:
             raise ValueError(f"Failed to decrypt PDF statement: {os.path.basename(path)}")
-            
+
     first_page_text = ""
     if len(reader.pages) > 0:
         first_page_text = reader.pages[0].extract_text()
-        
+
     # Detect issuer bank parameters
     card_details = detect_card_details(first_page_text, path, cards_mapping)
     card_name = card_details["card_name"]
     issuer = card_details["issuer"]
-            
+
     is_sbi = issuer == "SBI"
     is_icici = issuer == "ICICI"
-    
+
     if is_sbi:
         if debug:
             print(f"Detected SBI statement format for {os.path.basename(path)}", file=sys.stderr)
@@ -1056,72 +1015,32 @@ def extract_date_from_filename(filename: str, format_str: str, regex: Pattern[st
     return datetime(1970, 1, 1).date()
 
 
-def sort_files_by_date(files: List[str], date_format: str) -> None:
+def sort_files_by_date(files: list[str], date_format: str) -> None:
     """Sorts in-place a list of filepaths by the dates embedded in their filenames."""
     regex = date_format_to_regex(date_format)
     files.sort(key=lambda f: extract_date_from_filename(os.path.basename(f), date_format, regex))
 
 
-DEFAULT_PAYMENT_PATTERNS: List[str] = [
-    "CREDIT CARD PAYMENT",
-    "NETBANKING TRANSFER",
-    "AUTOPAY",
-    "BBPS PAYMENT",
-    "TELE TRANSFER CREDIT",
-    "CC PAYMENT"
-]
-
-
-def is_bill_payment(description: str, payment_patterns: Optional[List[str]] = None) -> bool:
-    """Flags if a transaction is a credit card bill payment or refund transfer."""
-    if payment_patterns is None:
-        payment_patterns = DEFAULT_PAYMENT_PATTERNS
-    desc_upper = description.upper()
-    return any(pattern.upper() in desc_upper for pattern in payment_patterns)
-
-
-def load_categories(path: str) -> Dict[str, List[str]]:
+def load_categories(path: str) -> dict[str, list[str]]:
     """Loads expense category definitions from a JSON configuration."""
-    if not os.path.exists(path):
-        fallback = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "config",
-            os.path.basename(path),
-        )
-        if os.path.exists(fallback):
-            path = fallback
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return _load_categories(path, raise_if_missing=True)
 
 
-def resolve_password(cli_password: Optional[str] = "", prompt_password: bool = False) -> str:
-    """Resolves PDF password safely: CLI arg > interactive getpass prompt > FINSIGHT_PDF_PASSWORD env var."""
-    if cli_password:
-        return cli_password
-    if prompt_password:
-        return getpass.getpass("Enter PDF statement password: ")
-    return os.environ.get("FINSIGHT_PDF_PASSWORD", "")
-
-
-def categorize(description: str, categories: Dict[str, List[str]]) -> Optional[str]:
+def categorize(description: str, categories: dict[str, list[str]]) -> str | None:
     """Resolves transaction category case-insensitively using keyword mappings."""
-    desc_upper = description.upper()
-    for category, patterns in categories.items():
-        for pattern in patterns:
-            if pattern.upper() in desc_upper:
-                return category
-    return None
+    category = categorize_transaction(description, categories)
+    return None if category == "Uncategorized" else category
 
 
-def print_summary(transactions: List[Transaction], categories: Optional[Dict[str, List[str]]] = None) -> None:
+def print_summary(transactions: list[Transaction], categories: dict[str, list[str]] | None = None) -> None:
     """Prints structured transaction summary and category distribution in the CLI."""
     total_spent = 0.0
     bill_payment = 0.0
     total_points = 0
-    category_totals: Dict[str, float] = {}
+    category_totals: dict[str, float] = {}
     uncategorized = 0.0
     transaction_count = 0
-    
+
     payment_patterns = None
     if categories:
         payment_patterns = categories.get("Payment") or categories.get("__payments__")
@@ -1129,20 +1048,20 @@ def print_summary(transactions: List[Transaction], categories: Optional[Dict[str
     for tx in transactions:
         transaction_count += 1
         total_points += tx.points
-        
+
         if is_bill_payment(tx.description, payment_patterns):
             bill_payment += tx.amount
         elif tx.amount < 0.0:
             spent = abs(tx.amount)
             total_spent += spent
-            
+
             if categories:
                 cat = categorize(tx.description, categories)
                 if cat:
                     category_totals[cat] = category_totals.get(cat, 0.0) + spent
                 else:
                     uncategorized += spent
-                    
+
     print()
     print("═══════════════════════════════════════════")
     print("              SUMMARY")
@@ -1151,27 +1070,27 @@ def print_summary(transactions: List[Transaction], categories: Optional[Dict[str
     print(f"Bill Payment:         ₹ {bill_payment:>12.2f}")
     print(f"Points Earned:        {total_points:>15d}")
     print(f"Transactions:         {transaction_count:>15d}")
-    
+
     if categories and (category_totals or uncategorized > 0):
         print()
         print("───────────────────────────────────────────")
         print("         CATEGORY BREAKDOWN")
         print("───────────────────────────────────────────")
-        
+
         sorted_categories = sorted(category_totals.items(), key=lambda x: x[1], reverse=True)
         for category, amount in sorted_categories:
             percentage = (amount / total_spent * 100.0) if total_spent > 0.0 else 0.0
             print(f"{category:<20}  ₹ {amount:>10.2f}  ({percentage:>5.1f}%)")
-            
+
         if uncategorized > 0.0:
             percentage = (uncategorized / total_spent * 100.0) if total_spent > 0.0 else 0.0
             print(f"{'Uncategorized':<20}  ₹ {uncategorized:>10.2f}  ({percentage:>5.1f}%)")
-            
+
         print("───────────────────────────────────────────")
     print()
 
 
-def write_csv(transactions: List[Transaction], add_headers: bool = False) -> None:
+def write_csv(transactions: list[Transaction], add_headers: bool = False) -> None:
     """Writes standardized transactions list in CSV format to stdout."""
     writer = csv.writer(sys.stdout)
     if add_headers:
@@ -1193,7 +1112,7 @@ def main() -> None:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--dir", help="Path to directory containing PDF statements")
     group.add_argument("--file", help="Path to a single PDF statement")
-    
+
     parser.add_argument("--name", required=True, help="Cardholder name as it appears on the statement")
     parser.add_argument(
         "--password",
@@ -1211,11 +1130,11 @@ def main() -> None:
     parser.add_argument("--categories", help="JSON file for category breakdown (requires --summary)")
     parser.add_argument("--cards", help="JSON file for custom card mappings")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging to stderr")
-    
+
     args = parser.parse_args()
     password = resolve_password(args.password, prompt_password=args.prompt_password)
-    
-    pdf_files: List[str] = []
+
+    pdf_files: list[str] = []
     if args.dir:
         if not os.path.isdir(args.dir):
             print(f"Error opening statements directory: {args.dir}", file=sys.stderr)
@@ -1228,10 +1147,10 @@ def main() -> None:
             print(f"Error opening statement file: {args.file}", file=sys.stderr)
             sys.exit(1)
         pdf_files.append(args.file)
-        
+
     if args.sortformat and pdf_files:
         sort_files_by_date(pdf_files, args.sortformat)
-        
+
     categories = None
     if args.categories:
         try:
@@ -1239,7 +1158,7 @@ def main() -> None:
         except Exception as e:
             print(f"Error loading categories: {e}", file=sys.stderr)
             sys.exit(1)
-            
+
     cards_mapping = None
     if args.cards:
         try:
@@ -1247,8 +1166,8 @@ def main() -> None:
         except Exception as e:
             print(f"Error loading card mappings: {e}", file=sys.stderr)
             sys.exit(1)
-            
-    all_transactions: List[Transaction] = []
+
+    all_transactions: list[Transaction] = []
     for file in pdf_files:
         try:
             txs = parse_pdf(file, args.name, password, cards_mapping=cards_mapping, debug=args.debug)
@@ -1256,7 +1175,7 @@ def main() -> None:
         except Exception as e:
             print(f"Failed to parse statement {file}: {e}", file=sys.stderr)
             sys.exit(1)
-            
+
     if args.summary:
         print_summary(all_transactions, categories)
     else:

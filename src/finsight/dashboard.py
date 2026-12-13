@@ -7,7 +7,6 @@ Aggregates statement records, runs analytical aggregates, and generates the inte
 import argparse
 import collections
 import csv
-import getpass
 import http.server
 import json
 import os
@@ -19,153 +18,42 @@ import sys
 import urllib.parse
 import webbrowser
 from datetime import datetime
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any
 
-# Try to import the local Gemini processor
-try:
-    from src import gemini as gemini_processor
-except ImportError:
-    try:
-        import gemini as gemini_processor
-    except ImportError:
-        try:
-            import gemini_processor
-        except ImportError:
-            gemini_processor = None
-
-# Try to import the local PDF parser engine
-try:
-    from src.parser import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings, resolve_password
-except ImportError:
-    try:
-        from parser import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings, resolve_password
-    except ImportError:
-        try:
-            from parse_statement import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings
-            resolve_password = None
-        except ImportError:
-            DEFAULT_PAYMENT_PATTERNS: List[str] = [
-                "CREDIT CARD PAYMENT",
-                "NETBANKING TRANSFER",
-                "AUTOPAY",
-                "BBPS PAYMENT",
-                "TELE TRANSFER CREDIT",
-                "CC PAYMENT"
-            ]
-
-            def is_bill_payment(description: str, payment_patterns: Optional[List[str]] = None) -> bool:
-                """Fallback definition if run outside the module directory."""
-                if payment_patterns is None:
-                    payment_patterns = DEFAULT_PAYMENT_PATTERNS
-                desc_upper = description.upper()
-                return any(pattern.upper() in desc_upper for pattern in payment_patterns)
-
-            def load_card_mappings(path: Optional[str]) -> Dict[str, str]:
-                """Fallback definition if run outside the module directory."""
-                return {}
-
-            resolve_password = None
-
-if resolve_password is None:
-    def resolve_password(cli_password: Optional[str] = "", prompt_password: bool = False) -> str:
-        """Resolves PDF password safely: CLI arg > interactive getpass prompt > FINSIGHT_PDF_PASSWORD env var."""
-        if cli_password:
-            return cli_password
-        if prompt_password:
-            return getpass.getpass("Enter PDF statement password: ")
-        return os.environ.get("FINSIGHT_PDF_PASSWORD", "")
-
-
-def load_categories(categories_path: Optional[str]) -> Dict[str, List[str]]:
-    """Loads category-to-keyword mappings from JSON configuration."""
-    if not categories_path:
-        return {}
-    if not os.path.exists(categories_path):
-        fallback = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", os.path.basename(categories_path))
-        if os.path.exists(fallback):
-            categories_path = fallback
-        else:
-            return {}
-    try:
-        with open(categories_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        print(f"Warning: Could not load categories: {e}", file=sys.stderr)
-        return {}
-
-
-def categorize_transaction(description: str, categories: Dict[str, List[str]]) -> str:
-    """Assigns transaction category case-insensitively using keyword definitions."""
-    desc_upper = description.upper()
-    for category, patterns in categories.items():
-        for pattern in patterns:
-            if pattern.upper() in desc_upper:
-                return category
-    return "Uncategorized"
-
-
-def get_clean_merchant(description: str, categories: Dict[str, List[str]]) -> str:
-    """Extracts a clean, human-friendly merchant name from raw transaction description."""
-    desc_upper = description.upper()
-    
-    # Match category patterns for high-quality names first
-    for category, patterns in categories.items():
-        for pattern in patterns:
-            if pattern.upper() in desc_upper:
-                return pattern.title()
-                
-    # Generic description cleaning rules
-    clean = description
-    
-    # Eliminate transactional suffixes and cities
-    clean = re.sub(
-        r'\s+(VIA SMARTBUY|SMARTBUY|COM|CO|LTD|PVT|INDIA|GROUP|PRIVATE|LIMGURGAON|GURGAON|HYDERABAD|NEW DELHI|MUMBAI|BANGALORE|THANE|PORT BLAIR|PORTBLAIR|SAKLESHPUR).*$', 
-        '', 
-        clean, 
-        flags=re.IGNORECASE
-    )
-    # Remove point balance markers (e.g., "+ 295")
-    clean = re.sub(r'\s+[\+\-]\s*\d+\s*$', '', clean)
-    clean = re.sub(r'\s+[\+\-]\s*\d[\d,]*\s*$', '', clean)
-    # Remove reference and timestamp trailing digits
-    clean = re.sub(r'\d{5,}.*$', '', clean)
-    clean = clean.strip()
-    
-    if len(clean) > 3:
-        clean = clean.title()
-    return clean if clean else description
+from finsight import gemini as gemini_processor
+from finsight.config import (
+    categorize_transaction,
+    get_clean_merchant,
+    is_bill_payment,
+    load_card_mappings,
+    load_categories,
+    parse_iso_date,
+    resolve_password,
+)
+from finsight.parser import parse_pdf, sort_files_by_date
+from finsight.paths import TEMPLATES_DIR
 
 
 def standardize_transactions(
-    transactions: List[Dict[str, Any]], 
-    categories: Dict[str, List[str]]
-) -> List[Dict[str, Any]]:
+    transactions: list[dict[str, Any]],
+    categories: dict[str, list[str]]
+) -> list[dict[str, Any]]:
     """
-    Standardizes transaction attributes, parses rewards points, cleans raw descriptions, 
+    Standardizes transaction attributes, parses rewards points, cleans raw descriptions,
     and extracts merchant/counterparty details.
     """
-    standardized: List[Dict[str, Any]] = []
+    standardized: list[dict[str, Any]] = []
     payment_patterns = categories.get("Payment") or categories.get("__payments__")
-    
+
     for tx in transactions:
         desc = str(tx.get('description', ''))
         amount = float(tx.get('amount', 0.0))
-        date_obj = tx.get('date')
-        
-        # Force datetime format
-        if isinstance(date_obj, str):
-            try:
-                date_obj = datetime.strptime(date_obj, "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                try:
-                    date_obj = datetime.strptime(date_obj, "%Y-%m-%d %H:%M")
-                except ValueError:
-                    date_obj = datetime.strptime(date_obj, "%Y-%m-%d")
-        
+        date_obj = parse_iso_date(tx.get('date'))
+
         card = tx.get('card', 'Unknown')
         account_type = tx.get('account_type', 'credit')
         is_payment = (account_type == "credit") and is_bill_payment(desc, payment_patterns)
-        
+
         if is_payment:
             standardized.append({
                 'date': date_obj,
@@ -181,7 +69,7 @@ def standardize_transactions(
                 'description_type': tx.get('description_type', 'transfer')
             })
             continue
-            
+
         raw_points = int(tx.get('points', 0) or 0)
         if account_type == "credit" and raw_points == 0:
             # Extract point suffix values (e.g. HDFC card descriptions suffix "+ 295")
@@ -197,7 +85,7 @@ def standardize_transactions(
                 points = raw_points
         else:
             points = raw_points
-            
+
         standardized.append({
             'date': date_obj,
             'description': desc,
@@ -211,26 +99,26 @@ def standardize_transactions(
             'counterparty': tx.get('counterparty'),
             'description_type': tx.get('description_type')
         })
-        
+
     return standardized
 
 
 def calculate_analysis(
-    transactions: List[Dict[str, Any]], 
-    categories: Dict[str, List[str]]
-) -> Dict[str, Any]:
+    transactions: list[dict[str, Any]],
+    categories: dict[str, list[str]]
+) -> dict[str, Any]:
     """
-    Computes clean spending aggregations, monthly trends, categories distributions, 
+    Computes clean spending aggregations, monthly trends, categories distributions,
     and merchant statistics for dashboard and AI engine usage.
     """
     # First standardize transactions attributes
     standardized_txs = standardize_transactions(transactions, categories)
-    
+
     net_spending = 0.0
     total_debited = 0.0
     total_credited = 0.0
     total_points = 0
-    
+
     all_months = set()
     all_categories = set()
     monthly_spending = collections.defaultdict(float)
@@ -240,9 +128,9 @@ def calculate_analysis(
     day_of_week_spending = collections.defaultdict(float)
     merchant_spending = collections.defaultdict(float)
     merchant_counts = collections.defaultdict(int)
-    
-    formatted_transactions: List[Dict[str, Any]] = []
-    
+
+    formatted_transactions: list[dict[str, Any]] = []
+
     for tx in standardized_txs:
         amount = tx['amount']
         desc = tx['description']
@@ -251,12 +139,12 @@ def calculate_analysis(
         is_payment = tx['is_payment']
         card = tx['card']
         account_type = tx['account_type']
-        
+
         # Determine assigned category and merchant
         assigned_cat = tx.get('category') or (categorize_transaction(desc, categories) if not is_payment else 'Payment')
         assigned_merchant = tx.get('merchant') or (get_clean_merchant(desc, categories) if not is_payment else 'Payment')
         assigned_counterparty = tx.get('counterparty') or assigned_merchant or desc
-        
+
         formatted_transactions.append({
             'date': date_obj.strftime("%Y-%m-%d %H:%M"),
             'description': desc,
@@ -271,29 +159,29 @@ def calculate_analysis(
             'description_type': tx.get('description_type') or 'unknown',
             'account_type': account_type
         })
-        
+
         if is_payment:
             if amount > 0:
                 total_credited += amount
             continue
-            
+
         total_points += points
         month_key = date_obj.strftime("%Y-%m")
         day_name = date_obj.strftime("%A")
         all_months.add(month_key)
         all_categories.add(assigned_cat)
-        
+
         if amount < 0:
             # Outflow
             spent_amt = abs(amount)
             total_debited += spent_amt
             net_spending += spent_amt
-            
+
             monthly_spending[month_key] += spent_amt
             category_spending[assigned_cat] += spent_amt
             category_monthly_spending[month_key][assigned_cat] += spent_amt
             day_of_week_spending[day_name] += spent_amt
-            
+
             merchant_spending[assigned_merchant] += spent_amt
             merchant_counts[assigned_merchant] += 1
         else:
@@ -301,13 +189,13 @@ def calculate_analysis(
             total_credited += amount
             net_spending -= amount
             monthly_credits[month_key] += amount
-            
+
     # Chronological month options
     unique_months = sorted(all_months)
     num_months = len(unique_months) if unique_months else 1
     avg_monthly_spend = net_spending / num_months
-    
-    months_options: List[Dict[str, str]] = []
+
+    months_options: list[dict[str, str]] = []
     for m in unique_months:
         try:
             dt = datetime.strptime(m, "%Y-%m")
@@ -315,12 +203,12 @@ def calculate_analysis(
         except Exception:
             m_name = m
         months_options.append({'value': m, 'label': m_name})
-        
+
     # Volatility CV metric
     monthly_net = []
     for m in unique_months:
         monthly_net.append(monthly_spending.get(m, 0.0) - monthly_credits.get(m, 0.0))
-    
+
     volatility_cv = 0.0
     volatility_level = "Low"
     if len(monthly_net) >= 2:
@@ -332,19 +220,19 @@ def calculate_analysis(
                 volatility_level = "High"
             elif volatility_cv > 25.0:
                 volatility_level = "Moderate"
-                
+
     # Sort categories and merchants
     sorted_categories = sorted(category_spending.items(), key=lambda x: x[1], reverse=True)
     sorted_merchants = sorted(merchant_spending.items(), key=lambda x: x[1], reverse=True)[:10]
-    
+
     # Days spending standards
     days_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     day_spending_list = [day_of_week_spending.get(d, 0.0) for d in days_order]
-    
+
     weekend_spend = day_of_week_spending.get("Saturday", 0.0) + day_of_week_spending.get("Sunday", 0.0)
     weekday_spend = sum(day_of_week_spending.values()) - weekend_spend
     weekend_ratio = (weekend_spend / (weekend_spend + weekday_spend) * 100.0) if (weekend_spend + weekday_spend) > 0 else 0.0
-    
+
     return {
         'net_spending': net_spending,
         'total_debited': total_debited,
@@ -370,7 +258,7 @@ def calculate_analysis(
     }
 
 
-def save_dashboard_json(data: Dict[str, Any], output_file: str) -> str:
+def save_dashboard_json(data: dict[str, Any], output_file: str) -> str:
     """Saves the computed dashboard analytical dataset into a decoupled JSON file."""
     dashboard_data = {
         'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M'),
@@ -379,19 +267,19 @@ def save_dashboard_json(data: Dict[str, Any], output_file: str) -> str:
         'months_options': data['months_options'],
         'unique_months': data['unique_months']
     }
-    
+
     if 'gemini_insights' in data:
         dashboard_data['gemini_insights'] = data['gemini_insights']
-    
+
     output_dir = os.path.dirname(os.path.abspath(output_file))
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
-        
+
     json_output_path = os.path.join(output_dir, "dashboard_data.json")
-    
+
     with open(json_output_path, 'w', encoding='utf-8') as f:
         json.dump(dashboard_data, f, indent=2, ensure_ascii=False)
-        
+
     print(f"✓ Spending analysis data saved to: {json_output_path}")
     return json_output_path
 
@@ -435,7 +323,7 @@ def create_dashboard_server(
     html_path: str,
     host: str = "127.0.0.1",
     port: int = 8000,
-) -> Tuple[socketserver.TCPServer, int]:
+) -> tuple[socketserver.TCPServer, int]:
     """Creates a locked-down localhost HTTP server serving only the dashboard files."""
     abs_html_path = os.path.abspath(html_path)
     html_dir = os.path.dirname(abs_html_path)
@@ -455,7 +343,7 @@ def create_dashboard_server(
 
         def do_GET(self) -> None:
             req_path = urllib.parse.urlsplit(self.path).path
-            target_file: Optional[str] = None
+            target_file: str | None = None
             content_type = "application/octet-stream"
 
             if req_path in ("/", f"/{html_file}"):
@@ -529,7 +417,7 @@ def main() -> None:
     group.add_argument("--dir", help="Path to directory containing PDF statements")
     group.add_argument("--file", help="Path to a single PDF statement")
     group.add_argument("--json", help="Path to existing dashboard JSON data to serve")
-    
+
     parser.add_argument("--name", help="Cardholder name (required for PDF parsing)")
     parser.add_argument(
         "--password",
@@ -548,26 +436,25 @@ def main() -> None:
     parser.add_argument("--no-open", action="store_true", help="Do not open dashboard in browser automatically")
     parser.add_argument("--no-serve", action="store_true", help="Do not start the local HTTP web server")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging for PDF parsing")
-    
+
     # Pluggable Gemini Configurations
     parser.add_argument("--gemini-key", help="Gemini API Key (can also set GEMINI_API_KEY env var)")
     parser.add_argument("--gemini-cache", default="gemini_cache.json", help="Path to Gemini descriptions cache file")
     parser.add_argument("--gemini-model", default="gemini-3.5-flash", help="Gemini model to use")
-    
+
     args = parser.parse_args()
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    template_dir = os.path.join(os.path.dirname(script_dir), "templates")
-    
+    template_dir = str(TEMPLATES_DIR)
+
     if args.json:
         if not os.path.exists(args.json):
             print(f"Error: JSON file not found: {args.json}", file=sys.stderr)
             sys.exit(1)
-            
+
         output_dir = os.path.dirname(os.path.abspath(args.output))
         if output_dir:
             os.makedirs(output_dir, exist_ok=True)
         target_json = os.path.join(output_dir, "dashboard_data.json")
-        
+
         if os.path.abspath(args.json) != os.path.abspath(target_json):
             try:
                 shutil.copy2(args.json, target_json)
@@ -577,9 +464,9 @@ def main() -> None:
                 sys.exit(1)
         else:
             print(f"✓ Using existing JSON data at {target_json}")
-            
+
         copy_dashboard_assets(template_dir, args.output)
-                
+
         if not args.no_serve:
             serve_dashboard(args.output, no_open=args.no_open)
         else:
@@ -588,30 +475,24 @@ def main() -> None:
                 print("Opening dashboard in default browser...")
                 webbrowser.open(f"file://{abs_path}")
         sys.exit(0)
-        
+
     # Load custom structures
     categories = load_categories(args.categories)
     cards_mapping = load_card_mappings(args.cards)
-    
-    transactions: List[Dict[str, Any]] = []
-    
+
+    transactions: list[dict[str, Any]] = []
+
     if args.csv:
         if not os.path.exists(args.csv):
             print(f"Error: CSV file not found: {args.csv}", file=sys.stderr)
             sys.exit(1)
-            
+
         print(f"Loading transactions from CSV: {args.csv}")
-        with open(args.csv, "r", encoding="utf-8") as f:
+        with open(args.csv, encoding="utf-8") as f:
             reader = csv.DictReader(f)
             for row in reader:
-                try:
-                    date_obj = datetime.strptime(row['Date'], "%Y-%m-%d %H:%M:%S")
-                except ValueError:
-                    try:
-                        date_obj = datetime.strptime(row['Date'], "%Y-%m-%d %H:%M")
-                    except ValueError:
-                        date_obj = datetime.strptime(row['Date'], "%Y-%m-%d")
-                        
+                date_obj = parse_iso_date(row['Date'])
+
                 card_name = row.get('Card', 'Unknown')
                 account_type = "bank" if "sbi" in card_name.lower() or "savings" in card_name.lower() or "account" in card_name.lower() else "credit"
                 transactions.append({
@@ -626,14 +507,14 @@ def main() -> None:
         if not args.name:
             print("Error: --name is required when parsing PDF statements directly.", file=sys.stderr)
             sys.exit(1)
-            
+
         password = resolve_password(args.password, prompt_password=args.prompt_password)
-        pdf_files: List[str] = []
+        pdf_files: list[str] = []
         if args.dir:
             if not os.path.isdir(args.dir):
                 print(f"Error: Directory not found: {args.dir}", file=sys.stderr)
                 sys.exit(1)
-            for root, dirs, files in os.walk(args.dir):
+            for root, _dirs, files in os.walk(args.dir):
                 for file in files:
                     if file.lower().endswith(".pdf"):
                         pdf_files.append(os.path.join(root, file))
@@ -645,12 +526,12 @@ def main() -> None:
                 print(f"Error: File not found: {args.file}", file=sys.stderr)
                 sys.exit(1)
             pdf_files.append(args.file)
-            
+
         if args.sortformat and pdf_files:
             sort_files_by_date(pdf_files, args.sortformat)
-            
+
         print(f"Found {len(pdf_files)} statement PDF(s). Parsing...")
-        
+
         try:
             for file_path in pdf_files:
                 print(f"  Parsing: {os.path.basename(file_path)}")
@@ -667,26 +548,26 @@ def main() -> None:
         except NameError:
             print("Error: PDF parsing is not available because parse_statement.py is missing or invalid.", file=sys.stderr)
             sys.exit(1)
-            
+
     if not transactions:
         print("No transactions loaded or extracted. Exiting.", file=sys.stderr)
         sys.exit(1)
-        
+
     print(f"Successfully loaded {len(transactions)} transaction records.")
     transactions.sort(key=lambda x: x['date'])
-    
+
     # Pluggable Gemini API Enrichment Hooks
     api_key = args.gemini_key or os.environ.get("GEMINI_API_KEY")
     gemini_insights = []
-    
+
     if api_key and gemini_processor:
         print(f"🤖 Pluggable Gemini enabled. Enriching transactions using Gemini ({args.gemini_model})...")
         try:
             enriched_txs = gemini_processor.enrich_transactions_with_gemini(
-                transactions, 
-                api_key, 
-                categories, 
-                cache_path=args.gemini_cache, 
+                transactions,
+                api_key,
+                categories,
+                cache_path=args.gemini_cache,
                 model=args.gemini_model
             )
             transactions = enriched_txs
@@ -697,15 +578,15 @@ def main() -> None:
 
     # Calculate spending aggregates
     analysis_data = calculate_analysis(transactions, categories)
-    
+
     # Pluggable Gemini Spending Insights
     if api_key and gemini_processor:
         print("🤖 Generating Smart Spending Insights via Gemini...")
         try:
             gemini_insights = gemini_processor.generate_gemini_insights(
-                analysis_data, 
-                transactions, 
-                api_key, 
+                analysis_data,
+                transactions,
+                api_key,
                 model=args.gemini_model
             )
             if gemini_insights:
@@ -713,13 +594,13 @@ def main() -> None:
                 analysis_data["gemini_insights"] = gemini_insights
         except Exception as e:
             print(f"Warning: Gemini smart insights generation failed: {e}. Falling back to offline dashboard.", file=sys.stderr)
-            
+
     # Serialize analysis data to JSON
     save_dashboard_json(analysis_data, args.output)
-    
+
     # Copy static template HTML and offline assets
     copy_dashboard_assets(template_dir, args.output)
-            
+
     # Serve dashboard locally
     if not args.no_serve:
         serve_dashboard(args.output, no_open=args.no_open)

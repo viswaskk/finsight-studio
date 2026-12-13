@@ -8,10 +8,8 @@
     "STARBUCKS",
     "DINEOUT",
     "BAKERY",
-    "CAFE NILOUFER",
     "CAFE",
-    "HOTEL",
-    "GANGOTHR"
+    "RESTAURANT"
   ],
   "Travel": [
     "AGODA",
@@ -26,11 +24,11 @@
     "IBIBO",
     "LOUNGE",
     "RESORT",
-    "RESOR",
     "BEACH",
     "MMT",
     "INDIGO",
-    "FLIGHT"
+    "FLIGHT",
+    "HOTEL"
   ],
   "Shopping": [
     "AMAZON",
@@ -72,12 +70,12 @@
   "Groceries": [
     "BIGBASKET",
     "DMART",
-    "MORE",
+    "MORE SUPERMARKET",
     "RELIANCE FRESH",
-    "SPAR",
+    "SPAR HYPERMARKET",
     "BLINKIT",
     "INSTAMART",
-    "RATNADEEP",
+    "ZEPTO",
     "SUPERMARTS",
     "MILKBASKET"
   ],
@@ -86,8 +84,7 @@
     "BPCL",
     "HPCL",
     "SHELL",
-    "INDIAN OIL",
-    "INDIAN O"
+    "INDIAN OIL"
   ],
   "Finance": [
     "IGST",
@@ -97,18 +94,14 @@
     "ETMONEY"
   ],
   "Education": [
-    "SCHOOL",
-    "GLOBAL EDGE",
-    "EURO KID"
+    "SCHOOL"
   ],
   "Healthcare": [
-    "ANKURA",
     "HOSPITAL",
     "PHARMACY",
     "CLINIC",
     "APOLLO",
-    "PHARMEASY",
-    "ConnectandHeal"
+    "PHARMEASY"
   ],
   "Insurance": [
     "HDFCGENERAL",
@@ -116,14 +109,15 @@
     "ERGO"
   ],
   "Automotive": [
-    "JASPER INDUSTRIES",
-    "JASPER",
     "MOTORS",
     "AUTOMOTIVE"
   ],
   "Income": [
+    "SALARY",
+    "SALARY CREDIT",
     "INTEREST CREDIT",
-    "INTEREST"
+    "INTEREST",
+    "DIVIDEND"
   ],
   "UPI": [
     "UPI"

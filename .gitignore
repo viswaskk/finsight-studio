@@ -7,15 +7,22 @@ dashboard_data.json
 dashboard.html
 /dashboard_assets/
 
-# Ignore custom card mappings containing user-specific card details
+# Ignore custom local configurations containing user-specific details
 cards.json
+config/cards.json
+config/categories.local.json
+config/budgets.json
+budgets.json
 
-# Ignore Gemini cache containing user-specific transaction description
+# Ignore Gemini cache containing user-specific transaction descriptions
 gemini_cache.json
 
-# Python bytecode cache
+# Python build, test, and cache artifacts
 __pycache__/
 *.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
 
 # macOS system files
 .DS_Store

@@ -9,7 +9,7 @@ import os
 import re
 import sys
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import Any
 
 try:
     from google import genai
@@ -22,20 +22,20 @@ DEFAULT_MODEL: str = "gemini-3.5-flash"
 
 
 def call_gemini_api(
-    api_key: str, 
-    prompt: str, 
-    model: str = DEFAULT_MODEL, 
+    api_key: str,
+    prompt: str,
+    model: str = DEFAULT_MODEL,
     response_mime_type: str = "application/json"
-) -> Optional[str]:
+) -> str | None:
     """Invokes the Gemini Developer API using the official google-genai SDK."""
     if genai is None or types is None:
         print(
             "Warning: google-genai SDK is not installed. "
-            "Please install it via `pip install google-genai` to use AI features.", 
+            "Please install it via `pip install google-genai` to use AI features.",
             file=sys.stderr
         )
         return None
-        
+
     try:
         client = genai.Client(api_key=api_key)
         config = types.GenerateContentConfig(
@@ -52,7 +52,7 @@ def call_gemini_api(
         return None
 
 
-def clean_json_response(raw_text: Optional[str]) -> Optional[str]:
+def clean_json_response(raw_text: str | None) -> str | None:
     """Cleans markdown code blocks around JSON responses if present."""
     if not raw_text:
         return None
@@ -63,19 +63,19 @@ def clean_json_response(raw_text: Optional[str]) -> Optional[str]:
     return cleaned.strip()
 
 
-def load_cache(cache_path: Optional[str]) -> Dict[str, Any]:
+def load_cache(cache_path: str | None) -> dict[str, Any]:
     """Loads the transaction mapping cache from a file."""
     if not cache_path or not os.path.exists(cache_path):
         return {}
     try:
-        with open(cache_path, "r", encoding="utf-8") as f:
+        with open(cache_path, encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
         print(f"Warning: Could not load cache from {cache_path}: {e}", file=sys.stderr)
         return {}
 
 
-def save_cache(cache: Dict[str, Any], cache_path: Optional[str]) -> None:
+def save_cache(cache: dict[str, Any], cache_path: str | None) -> None:
     """Saves the transaction mapping cache to a file."""
     if not cache_path:
         return
@@ -83,7 +83,7 @@ def save_cache(cache: Dict[str, Any], cache_path: Optional[str]) -> None:
         parent_dir = os.path.dirname(os.path.abspath(cache_path))
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
-            
+
         with open(cache_path, "w", encoding="utf-8") as f:
             json.dump(cache, f, indent=2, ensure_ascii=False)
     except Exception as e:
@@ -91,32 +91,32 @@ def save_cache(cache: Dict[str, Any], cache_path: Optional[str]) -> None:
 
 
 def enrich_transactions_with_gemini(
-    transactions: List[Dict[str, Any]], 
-    api_key: str, 
-    categories_config: Dict[str, List[str]], 
-    cache_path: str = "gemini_cache.json", 
+    transactions: list[dict[str, Any]],
+    api_key: str,
+    categories_config: dict[str, list[str]],
+    cache_path: str = "gemini_cache.json",
     model: str = DEFAULT_MODEL
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
-    Enriches raw transaction records by deduplicating descriptions, querying Gemini 
-    in batches for categorization, clean merchant extraction, and counterparties, 
+    Enriches raw transaction records by deduplicating descriptions, querying Gemini
+    in batches for categorization, clean merchant extraction, and counterparties,
     while maintaining a local persistent JSON cache.
     """
     cache = load_cache(cache_path)
-    
+
     # Find unique transaction descriptions that are not already cached
     unique_raw_descriptions = list(set(tx['description'] for tx in transactions))
     uncached_descriptions = [desc for desc in unique_raw_descriptions if desc not in cache]
-    
+
     if uncached_descriptions:
         print(f"🤖 Found {len(uncached_descriptions)} uncached unique transaction descriptions (out of {len(unique_raw_descriptions)} total unique).")
         batch_size = 50
         categories_list = list(categories_config.keys())
-        
+
         for start_idx in range(0, len(uncached_descriptions), batch_size):
             batch = uncached_descriptions[start_idx : start_idx + batch_size]
             print(f"   ➜ Processing batch of {len(batch)} descriptions ({start_idx + 1} to {min(start_idx + batch_size, len(uncached_descriptions))})...")
-            
+
             prompt = f"""
 You are a precise financial data intelligence assistant. Analyze the following raw credit card or bank transaction descriptions.
 For each description, extract:
@@ -144,7 +144,7 @@ Do not include markdown code blocks. Return ONLY the raw JSON.
 """
             raw_response = call_gemini_api(api_key, prompt, model=model, response_mime_type="application/json")
             cleaned_response = clean_json_response(raw_response)
-            
+
             if cleaned_response:
                 try:
                     batch_mappings = json.loads(cleaned_response)
@@ -161,18 +161,18 @@ Do not include markdown code blocks. Return ONLY the raw JSON.
                     print(f"Raw response content was: {raw_response}", file=sys.stderr)
             else:
                 print("Warning: Skipping batch due to empty/failed response.", file=sys.stderr)
-                
+
         save_cache(cache, cache_path)
         print(f"✓ Persistent cache updated and saved to: {cache_path}")
     else:
         print("✓ All transaction descriptions resolved from local cache. Zero API calls made!")
 
     # Map cached values back into all transaction records
-    enriched_transactions: List[Dict[str, Any]] = []
+    enriched_transactions: list[dict[str, Any]] = []
     for tx in transactions:
         raw_desc = tx['description']
         enriched_tx = tx.copy()
-        
+
         if raw_desc in cache:
             details = cache[raw_desc]
             enriched_tx['category'] = details.get('category', 'Uncategorized')
@@ -183,20 +183,20 @@ Do not include markdown code blocks. Return ONLY the raw JSON.
             enriched_tx['merchant'] = raw_desc
             enriched_tx['counterparty'] = raw_desc
             enriched_tx['description_type'] = 'unknown'
-            
+
         enriched_transactions.append(enriched_tx)
-        
+
     return enriched_transactions
 
 
 def generate_gemini_insights(
-    stats: Dict[str, Any], 
-    transactions: List[Dict[str, Any]], 
-    api_key: str, 
+    stats: dict[str, Any],
+    transactions: list[dict[str, Any]],
+    api_key: str,
     model: str = DEFAULT_MODEL
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
-    Generates highly personalized, smart spending coaching insights using Gemini LLM 
+    Generates highly personalized, smart spending coaching insights using Gemini LLM
     based on overall aggregates and recent transaction profiles.
     """
     # Filter repayments out of coaching context
@@ -210,10 +210,10 @@ def generate_gemini_insights(
         }
         for tx in transactions if not tx.get('is_payment', False)
     ]
-    
+
     # Sample recent transactions for safety limits
     context_sample = context_txs[:50]
-    
+
     prompt = f"""
 You are an elite personal wealth advisor and credit coach. Review the following credit card and bank spending analysis.
 Generate 4 to 6 deep, highly personalized, smart, and actionable financial insights, budget warnings, or savings recommendations.
@@ -251,12 +251,12 @@ Do not include markdown blocks or formatting. Return ONLY the raw JSON string.
 """
     raw_response = call_gemini_api(api_key, prompt, model=model, response_mime_type="application/json")
     cleaned_response = clean_json_response(raw_response)
-    
+
     if cleaned_response:
         try:
             insights = json.loads(cleaned_response)
             if isinstance(insights, list):
-                valid_insights: List[Dict[str, Any]] = []
+                valid_insights: list[dict[str, Any]] = []
                 for item in insights:
                     if isinstance(item, dict) and 'type' in item and 'message' in item:
                         valid_insights.append({
@@ -267,5 +267,5 @@ Do not include markdown blocks or formatting. Return ONLY the raw JSON string.
         except Exception as e:
             print(f"Warning: Failed to parse JSON insights response: {e}", file=sys.stderr)
             print(f"Raw response was: {raw_response}", file=sys.stderr)
-            
+
     return []
