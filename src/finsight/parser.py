@@ -13,13 +13,17 @@ import pypdf
 
 from finsight.config import (
     categorize_transaction,
+    env_truthy,
     is_bill_payment,
     load_card_mappings,
+    load_dotenv,
+    parse_env_paths,
     resolve_password,
 )
 from finsight.config import load_categories as _load_categories
 from finsight.models import Transaction, UnsupportedStatementError
 from finsight.parsers import (
+    collect_pdf_files_from_dirs,
     deduplicate_transactions,
     detect_card_details,
     discover_pdf_files,
@@ -41,6 +45,7 @@ __all__ = [
     "Transaction",
     "UnsupportedStatementError",
     "categorize",
+    "collect_pdf_files_from_dirs",
     "deduplicate_transactions",
     "detect_card_details",
     "discover_pdf_files",
@@ -149,11 +154,17 @@ def write_csv(transactions: list[Transaction], add_headers: bool = False) -> Non
 def main() -> None:
     """CLI Entry point for raw parsing exports."""
     parser = argparse.ArgumentParser(description="Financial Statement PDF parser engine")
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--dir", help="Path to directory containing PDF statements")
+    group = parser.add_mutually_exclusive_group(required=False)
+    group.add_argument(
+        "--dir",
+        action="append",
+        help="Path to directory containing PDF statements (may be repeated)",
+    )
     group.add_argument("--file", help="Path to a single PDF statement")
 
-    parser.add_argument("--name", required=True, help="Cardholder name as it appears on the statement")
+    parser.add_argument("--env-file", default=None, help="Path to a .env file for default settings")
+    parser.add_argument("--no-env", action="store_true", help="Do not load settings from .env")
+    parser.add_argument("--name", required=False, help="Cardholder name as it appears on the statement")
     parser.add_argument(
         "--password",
         default="",
@@ -174,38 +185,89 @@ def main() -> None:
     parser.add_argument("--debug", action="store_true", help="Enable debug logging to stderr")
 
     args = parser.parse_args()
-    password = resolve_password(args.password, prompt_password=args.prompt_password)
+
+    if not args.no_env:
+        try:
+            load_dotenv(args.env_file)
+        except FileNotFoundError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    name = args.name or os.environ.get("FINSIGHT_NAME") or None
+    prompt_password = args.prompt_password or env_truthy(os.environ.get("FINSIGHT_PROMPT_PASSWORD"))
+    no_recursive = args.no_recursive or env_truthy(os.environ.get("FINSIGHT_NO_RECURSIVE"))
+    strict = args.strict or env_truthy(os.environ.get("FINSIGHT_STRICT"))
+    sortformat = args.sortformat or os.environ.get("FINSIGHT_SORTFORMAT") or None
+    categories_arg = args.categories or (os.environ.get("FINSIGHT_CATEGORIES") if args.summary else None)
+    cards_arg = args.cards or os.environ.get("FINSIGHT_CARDS") or None
+
+    effective_dirs: list[str] = []
+    effective_file: str | None = None
+    if args.dir:
+        effective_dirs = [os.path.expanduser(d) for d in args.dir]
+    elif args.file:
+        effective_file = os.path.expanduser(args.file)
+    else:
+        seen_dirs: set[str] = set()
+        for candidate_dir in (
+            parse_env_paths(os.environ.get("FINSIGHT_STATEMENTS_DIR"))
+            + parse_env_paths(os.environ.get("FINSIGHT_STATEMENTS_DIRS"))
+        ):
+            if candidate_dir not in seen_dirs:
+                seen_dirs.add(candidate_dir)
+                effective_dirs.append(candidate_dir)
+
+    if not effective_dirs and not effective_file:
+        print(
+            "Error: No statement input specified. Pass --dir or --file, or set "
+            "FINSIGHT_STATEMENTS_DIR / FINSIGHT_STATEMENTS_DIRS in .env.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    if not name:
+        print(
+            "Error: --name is required (pass --name or set FINSIGHT_NAME in .env).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    password = resolve_password(args.password, prompt_password=prompt_password)
 
     pdf_files: list[str] = []
-    if args.dir:
-        if not os.path.isdir(args.dir):
-            print(f"Error opening statements directory: {args.dir}", file=sys.stderr)
+    if effective_dirs:
+        try:
+            pdf_files = collect_pdf_files_from_dirs(effective_dirs, recursive=not no_recursive)
+        except FileNotFoundError as e:
+            print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
-        pdf_files = discover_pdf_files(args.dir, recursive=not args.no_recursive)
         if not pdf_files:
-            print(f"Error: No PDF files found in directory {args.dir}", file=sys.stderr)
+            print(
+                f"Error: No PDF files found in directories: {', '.join(effective_dirs)}",
+                file=sys.stderr,
+            )
             sys.exit(1)
-    elif args.file:
-        if not os.path.exists(args.file):
-            print(f"Error opening statement file: {args.file}", file=sys.stderr)
+    elif effective_file:
+        if not os.path.exists(effective_file):
+            print(f"Error opening statement file: {effective_file}", file=sys.stderr)
             sys.exit(1)
-        pdf_files.append(args.file)
+        pdf_files.append(effective_file)
 
-    if args.sortformat and pdf_files:
-        sort_files_by_date(pdf_files, args.sortformat)
+    if sortformat and pdf_files:
+        sort_files_by_date(pdf_files, sortformat)
 
     categories = None
-    if args.categories:
+    if categories_arg:
         try:
-            categories = load_categories(args.categories)
+            categories = load_categories(categories_arg)
         except Exception as e:
             print(f"Error loading categories: {e}", file=sys.stderr)
             sys.exit(1)
 
     cards_mapping = None
-    if args.cards:
+    if cards_arg:
         try:
-            cards_mapping = load_card_mappings(args.cards)
+            cards_mapping = load_card_mappings(cards_arg)
         except Exception as e:
             print(f"Error loading card mappings: {e}", file=sys.stderr)
             sys.exit(1)
@@ -213,11 +275,11 @@ def main() -> None:
     try:
         result = parse_pdf_batch(
             pdf_files,
-            args.name,
+            name,
             password,
             cards_mapping=cards_mapping,
             debug=args.debug,
-            strict=args.strict,
+            strict=strict,
         )
     except Exception as e:
         print(f"Failed to parse statements: {e}", file=sys.stderr)

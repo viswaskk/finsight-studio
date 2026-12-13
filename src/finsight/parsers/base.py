@@ -124,3 +124,23 @@ def discover_pdf_files(directory: str, recursive: bool = True) -> list[str]:
                 pdf_files.append(entry.path)
     pdf_files.sort()
     return pdf_files
+
+
+def collect_pdf_files_from_dirs(
+    directories: list[str],
+    *,
+    recursive: bool = True,
+) -> list[str]:
+    """Collects sorted PDF files across multiple directories, deduplicating paths while preserving order."""
+    collected: list[str] = []
+    seen: set[str] = set()
+    for raw_dir in directories:
+        expanded = os.path.expanduser(raw_dir)
+        if not os.path.isdir(expanded):
+            raise FileNotFoundError(f"Directory not found: {expanded}")
+        for pdf_path in discover_pdf_files(expanded, recursive=recursive):
+            norm_path = os.path.abspath(pdf_path)
+            if norm_path not in seen:
+                seen.add(norm_path)
+                collected.append(pdf_path)
+    return collected

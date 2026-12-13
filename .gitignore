@@ -24,5 +24,12 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Local environment files and virtual environments
+.env
+.env.local
+.env.*.local
+.venv/
+venv/
+
 # macOS system files
 .DS_Store

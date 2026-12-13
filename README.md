@@ -35,7 +35,62 @@ pip install -e ".[dev]"
 
 ## Quick Start
 
-Try the dashboard immediately using the bundled synthetic dataset:
+### One-Command Launcher & `.env` Setup
+
+The fastest way to set up `.venv`, install dependencies, and open the dashboard is with the included launcher scripts (`start.sh` for macOS/Linux, `start.bat` or `start.ps1` for Windows):
+
+```bash
+# macOS / Linux (first run creates .venv and installs dependencies automatically)
+./start.sh
+```
+
+```bat
+:: Windows Command Prompt (or double-click start.bat in Explorer)
+start.bat
+```
+
+```powershell
+# Windows PowerShell
+.\start.ps1
+
+# If PowerShell blocks script execution due to ExecutionPolicy:
+powershell -ExecutionPolicy Bypass -File .\start.ps1
+```
+
+On first run, if `.env` is not configured yet, the launcher opens the dashboard using the bundled synthetic dataset (`assets/demo_data.csv`). Once `.venv` exists, subsequent runs skip `pip install` and launch straight into the dashboard.
+
+To point the launcher and CLI at your own PDF statements permanently, copy `.env.example` to `.env` (which is gitignored):
+
+```bash
+# macOS / Linux
+cp .env.example .env
+```
+
+```bat
+:: Windows
+copy .env.example .env
+```
+
+Edit `.env` to configure a single folder (`FINSIGHT_STATEMENTS_DIR`) or multiple folders separated by semicolons (`FINSIGHT_STATEMENTS_DIRS`):
+
+```dotenv
+# Single folder (macOS / Linux)
+FINSIGHT_STATEMENTS_DIR=~/Documents/Statements
+FINSIGHT_NAME="YOUR NAME ON STATEMENT"
+FINSIGHT_PROMPT_PASSWORD=true
+
+# Or multiple folders separated by `;` (Windows example)
+# FINSIGHT_STATEMENTS_DIRS='C:\Users\YourName\Documents\HDFC;C:\Users\YourName\Documents\ICICI'
+```
+
+Useful launcher flags:
+- `./start.sh --demo` (or `start.bat --demo` / `.\start.ps1 --demo`): launch the bundled demo data even when `.env` is configured.
+- `--ai`: install optional Gemini AI dependencies (`pip install -e ".[ai]"`) and re-sync `.venv`. (Fresh `.venv` installs also include `.[ai]` automatically if `GEMINI_API_KEY` or `FINSIGHT_INSTALL_AI=true` is set in `.env`.)
+- `--reinstall`: force re-running `pip install -e` inside `.venv`.
+
+### Manual CLI Quick Start
+
+If you prefer activating `.venv` manually, try the dashboard with the bundled synthetic dataset:
 
 ```bash
 finsight-dashboard --csv assets/demo_data.csv
@@ -55,8 +110,15 @@ Backward-compatible wrapper scripts `generate_dashboard.py` and `parse_statement
 ### `finsight-dashboard`
 
 ```bash
-# Parse a directory of PDFs recursively and open dashboard on 127.0.0.1
-finsight-dashboard --dir ./statements --name "CARDHOLDER NAME"
+# Parse one or more directories of PDFs recursively and open dashboard on 127.0.0.1
+finsight-dashboard --dir ./statements/credit_cards --dir ./statements/bank --name "CARDHOLDER NAME"
+
+# Launch bundled demo data directly
+finsight-dashboard --demo
+
+# Use an explicit .env file or bypass .env auto-loading
+finsight-dashboard --env-file ~/finances.env
+finsight-dashboard --no-env --csv assets/demo_data.csv
 
 # Prompt interactively for PDF password (recommended over --password)
 finsight-dashboard --file statement.pdf --name "CARDHOLDER NAME" --prompt-password
@@ -72,16 +134,18 @@ finsight-dashboard --csv assets/demo_data.csv --strict-scrub
 ```
 
 Key options:
+- `--dir PATH`: directory containing PDF statements; repeat `--dir` to combine multiple folders.
+- `--env-file PATH` / `--no-env`: load defaults from a specific `.env` file, or skip loading `./.env`.
 - `--categories PATH`, `--cards PATH`, `--budgets PATH`: override config file paths (default resolution checks working directory first, then `config/`).
 - `--gemini-model` / `--gemini-insights-model`: override default Gemini models (`gemini-3.5-flash-lite` for batch description cleanup, `gemini-3.6-flash` for insights).
 - `--strict-scrub`: aggressively redact UPI handles and personal names before sending descriptions to Gemini.
 
 ### `finsight-parse`
 
-Export standardized CSV data directly to stdout or inspect category summaries:
+Export standardized CSV data directly to stdout or inspect category summaries (also supports repeated `--dir`, `--env-file`, and `--no-env`):
 
 ```bash
-finsight-parse --dir ./statements --name "CARDHOLDER NAME" --addheaders > transactions.csv
+finsight-parse --dir ./statements/cards --dir ./statements/bank --name "CARDHOLDER NAME" --addheaders > transactions.csv
 finsight-parse --dir ./statements --name "CARDHOLDER NAME" --summary --categories config/categories.json
 ```
 

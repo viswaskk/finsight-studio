@@ -7,10 +7,11 @@ import os
 import re
 import sys
 from datetime import datetime
+from pathlib import Path
 from re import Pattern
 from typing import Any
 
-from finsight.paths import CONFIG_DIR, resolve_config_path
+from finsight.paths import CONFIG_DIR, PROJECT_ROOT, resolve_config_path
 
 DEFAULT_PAYMENT_PATTERNS: list[str] = [
     "CREDIT CARD PAYMENT",
@@ -217,3 +218,124 @@ def resolve_password(cli_password: str | None = "", prompt_password: bool = Fals
     if prompt_password:
         return getpass.getpass("Enter PDF statement password: ")
     return os.environ.get("FINSIGHT_PDF_PASSWORD", "")
+
+
+_TRUTHY_VALUES = {"1", "true", "yes", "on"}
+_ENV_KEY_RE: Pattern[str] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DOUBLE_QUOTE_UNESCAPES: dict[str, str] = {
+    '"': '"',
+    "\\": "\\",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def env_truthy(value: str | None) -> bool:
+    """Returns True when an environment string represents an enabled boolean value."""
+    return str(value or "").strip().lower() in _TRUTHY_VALUES
+
+
+def parse_env_paths(value: str | None) -> list[str]:
+    """Splits semicolon/newline separated directory entries, expands ~ and env vars, and deduplicates."""
+    if not value:
+        return []
+    paths: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[;\r\n]+", str(value)):
+        item = part.strip()
+        if len(item) >= 2 and item[0] == item[-1] and item[0] in {"'", '"'}:
+            item = item[1:-1].strip()
+        if not item:
+            continue
+        expanded = os.path.expanduser(os.path.expandvars(item)).strip()
+        if not expanded:
+            continue
+        if expanded not in seen:
+            seen.add(expanded)
+            paths.append(expanded)
+    return paths
+
+
+def resolve_dotenv_path(explicit_path: str | None = None) -> Path | None:
+    """Resolves the .env file to load from an explicit path, CWD/.env, or repo root .env."""
+    if explicit_path:
+        return Path(os.path.expanduser(explicit_path))
+    if env_truthy(os.environ.get("FINSIGHT_DISABLE_DOTENV")):
+        return None
+    cwd_env = Path.cwd() / ".env"
+    if cwd_env.is_file():
+        return cwd_env
+    root_env = PROJECT_ROOT / ".env"
+    if root_env.is_file():
+        return root_env
+    return None
+
+
+def _parse_dotenv_value(raw_val: str) -> str:
+    if raw_val.startswith('"'):
+        chars: list[str] = []
+        i = 1
+        found_end = False
+        while i < len(raw_val):
+            ch = raw_val[i]
+            if ch == "\\" and i + 1 < len(raw_val):
+                nxt = raw_val[i + 1]
+                if nxt in _DOUBLE_QUOTE_UNESCAPES:
+                    chars.append(_DOUBLE_QUOTE_UNESCAPES[nxt])
+                else:
+                    chars.append(ch)
+                    chars.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                trailing = raw_val[i + 1 :].strip()
+                if not trailing or trailing.startswith("#"):
+                    found_end = True
+                break
+            chars.append(ch)
+            i += 1
+        if found_end:
+            return "".join(chars)
+        return raw_val
+
+    if raw_val.startswith("'"):
+        match = re.match(r"^'([^']*)'(?:\s*#.*)?$", raw_val)
+        return match.group(1) if match else raw_val
+
+    return re.sub(r"(?:^|\s+)#.*$", "", raw_val).strip()
+
+
+def parse_dotenv_text(text: str) -> dict[str, str]:
+    """Parses .env file content into a key/value dictionary."""
+    parsed: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = re.sub(r"^export\s+", "", line)
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if not _ENV_KEY_RE.match(key):
+            continue
+        parsed[key] = _parse_dotenv_value(raw_val.strip())
+    return parsed
+
+
+def load_dotenv(path: str | Path | None = None, *, override: bool = False) -> dict[str, str]:
+    """Loads environment variables from a .env file without overriding existing non-empty vars."""
+    explicit = str(path) if path is not None else None
+    resolved = resolve_dotenv_path(explicit)
+    if explicit is not None and (resolved is None or not resolved.is_file()):
+        raise FileNotFoundError(f"Env file not found: {resolved}")
+    if resolved is None or not resolved.is_file():
+        return {}
+
+    content = resolved.read_text(encoding="utf-8-sig")
+    parsed = parse_dotenv_text(content)
+    for key, val in parsed.items():
+        if override or not os.environ.get(key):
+            os.environ[key] = val
+    return parsed

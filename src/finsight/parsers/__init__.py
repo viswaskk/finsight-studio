@@ -3,6 +3,7 @@
 from finsight.parsers.base import (
     ParseContext,
     StatementParser,
+    collect_pdf_files_from_dirs,
     discover_pdf_files,
     parse_amount,
     parse_points,
@@ -37,6 +38,7 @@ __all__ = [
     "ParseContext",
     "SbiBankParser",
     "StatementParser",
+    "collect_pdf_files_from_dirs",
     "deduplicate_transactions",
     "detect_card_details",
     "discover_pdf_files",

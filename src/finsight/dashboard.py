@@ -22,21 +22,24 @@ from typing import Any
 from finsight import gemini as gemini_processor
 from finsight.config import (
     categorize_transaction,
+    env_truthy,
     get_clean_merchant,
     is_bill_payment,
     load_budgets,
     load_card_mappings,
     load_categories,
+    load_dotenv,
+    parse_env_paths,
     parse_iso_date,
     resolve_password,
 )
 from finsight.parsers import (
-    discover_pdf_files,
+    collect_pdf_files_from_dirs,
     load_transactions_from_csv,
     parse_pdf_batch,
     sort_files_by_date,
 )
-from finsight.paths import TEMPLATES_DIR
+from finsight.paths import PROJECT_ROOT, TEMPLATES_DIR
 
 
 def standardize_transactions(
@@ -501,12 +504,28 @@ def serve_dashboard(html_path: str, no_open: bool = False) -> None:
 def main() -> None:
     """CLI orchestration wrapper for dashboard builder."""
     parser = argparse.ArgumentParser(description="Generate premium financial analytics HTML dashboard")
-    group = parser.add_mutually_exclusive_group(required=True)
+    group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--csv", help="Path to pre-parsed transaction CSV file")
-    group.add_argument("--dir", help="Path to directory containing PDF statements")
+    group.add_argument(
+        "--dir",
+        action="append",
+        help="Path to a directory containing PDF statements (may be repeated)",
+    )
     group.add_argument("--file", help="Path to a single PDF statement")
     group.add_argument("--json", help="Path to existing dashboard JSON data to serve")
+    group.add_argument(
+        "--demo",
+        action="store_true",
+        help="Launch dashboard with the bundled demo dataset",
+    )
+    parser.add_argument(
+        "--demo-if-unconfigured",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
 
+    parser.add_argument("--env-file", default=None, help="Path to a .env file for default settings")
+    parser.add_argument("--no-env", action="store_true", help="Do not load settings from .env")
     parser.add_argument("--name", help="Cardholder name (required for PDF parsing)")
     parser.add_argument(
         "--password",
@@ -518,10 +537,10 @@ def main() -> None:
         action="store_true",
         help="Prompt interactively for the PDF password without echoing input",
     )
-    parser.add_argument("--categories", default="categories.json", help="Path to categories JSON file")
-    parser.add_argument("--cards", default="cards.json", help="Path to cards mapping JSON file")
-    parser.add_argument("--budgets", default="budgets.json", help="Path to monthly category budgets JSON file")
-    parser.add_argument("--output", default="dashboard.html", help="Output path for the HTML dashboard")
+    parser.add_argument("--categories", default=None, help="Path to categories JSON file")
+    parser.add_argument("--cards", default=None, help="Path to cards mapping JSON file")
+    parser.add_argument("--budgets", default=None, help="Path to monthly category budgets JSON file")
+    parser.add_argument("--output", default=None, help="Output path for the HTML dashboard")
     parser.add_argument("--sortformat", help="Date format in PDF filenames for sorting (e.g., %%d-%%m-%%Y)")
     parser.add_argument("--no-open", action="store_true", help="Do not open dashboard in browser automatically")
     parser.add_argument("--no-serve", action="store_true", help="Do not start the local HTTP web server")
@@ -537,7 +556,7 @@ def main() -> None:
 
     # Pluggable Gemini Configurations
     parser.add_argument("--gemini-key", help="Gemini API Key (can also set GEMINI_API_KEY env var)")
-    parser.add_argument("--gemini-cache", default="gemini_cache.json", help="Path to Gemini descriptions cache file")
+    parser.add_argument("--gemini-cache", default=None, help="Path to Gemini descriptions cache file")
     parser.add_argument(
         "--gemini-model",
         default=None,
@@ -555,94 +574,173 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    template_dir = str(TEMPLATES_DIR)
 
-    if args.json:
-        if not os.path.exists(args.json):
-            print(f"Error: JSON file not found: {args.json}", file=sys.stderr)
+    if not args.no_env:
+        try:
+            load_dotenv(args.env_file)
+        except FileNotFoundError as e:
+            print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
-        output_dir = os.path.dirname(os.path.abspath(args.output))
+    categories_path = args.categories or os.environ.get("FINSIGHT_CATEGORIES") or "categories.json"
+    cards_path = args.cards or os.environ.get("FINSIGHT_CARDS") or "cards.json"
+    budgets_path = args.budgets or os.environ.get("FINSIGHT_BUDGETS") or "budgets.json"
+    output_path = os.path.expanduser(args.output or os.environ.get("FINSIGHT_OUTPUT") or "dashboard.html")
+    sortformat = args.sortformat or os.environ.get("FINSIGHT_SORTFORMAT") or None
+    name = args.name or os.environ.get("FINSIGHT_NAME") or None
+    prompt_password = args.prompt_password or env_truthy(os.environ.get("FINSIGHT_PROMPT_PASSWORD"))
+    no_recursive = args.no_recursive or env_truthy(os.environ.get("FINSIGHT_NO_RECURSIVE"))
+    strict = args.strict or env_truthy(os.environ.get("FINSIGHT_STRICT"))
+    no_open = args.no_open or env_truthy(os.environ.get("FINSIGHT_NO_OPEN"))
+    no_serve = args.no_serve or env_truthy(os.environ.get("FINSIGHT_NO_SERVE"))
+    csv_card = args.csv_card or os.environ.get("FINSIGHT_CSV_CARD") or None
+    csv_account_type = args.csv_account_type or os.environ.get("FINSIGHT_CSV_ACCOUNT_TYPE") or None
+    gemini_cache = os.path.expanduser(
+        args.gemini_cache or os.environ.get("FINSIGHT_GEMINI_CACHE") or "gemini_cache.json"
+    )
+    gemini_model = args.gemini_model or os.environ.get("FINSIGHT_GEMINI_MODEL") or None
+    gemini_insights_model = args.gemini_insights_model or os.environ.get("FINSIGHT_GEMINI_INSIGHTS_MODEL") or None
+    strict_scrub = args.strict_scrub or env_truthy(os.environ.get("FINSIGHT_STRICT_SCRUB"))
+
+    effective_csv: str | None = None
+    effective_dirs: list[str] = []
+    effective_file: str | None = None
+    effective_json: str | None = None
+
+    if args.demo:
+        effective_csv = str(PROJECT_ROOT / "assets" / "demo_data.csv")
+    elif args.csv:
+        effective_csv = os.path.expanduser(args.csv)
+    elif args.dir:
+        effective_dirs = [os.path.expanduser(d) for d in args.dir]
+    elif args.file:
+        effective_file = os.path.expanduser(args.file)
+    elif args.json:
+        effective_json = os.path.expanduser(args.json)
+    else:
+        env_dirs: list[str] = []
+        seen_dirs: set[str] = set()
+        for candidate_dir in (
+            parse_env_paths(os.environ.get("FINSIGHT_STATEMENTS_DIR"))
+            + parse_env_paths(os.environ.get("FINSIGHT_STATEMENTS_DIRS"))
+        ):
+            if candidate_dir not in seen_dirs:
+                seen_dirs.add(candidate_dir)
+                env_dirs.append(candidate_dir)
+
+        if env_dirs:
+            effective_dirs = env_dirs
+        elif os.environ.get("FINSIGHT_CSV_FILE", "").strip():
+            effective_csv = os.path.expanduser(os.environ["FINSIGHT_CSV_FILE"].strip())
+        elif args.demo_if_unconfigured:
+            print(
+                "No statement folders configured in .env. Launching with demo dataset "
+                "(copy .env.example to .env to use your own statements)."
+            )
+            effective_csv = str(PROJECT_ROOT / "assets" / "demo_data.csv")
+        else:
+            print(
+                "Error: No input source specified. Pass --csv, --dir, --file, --json, or --demo, "
+                "or set FINSIGHT_STATEMENTS_DIR / FINSIGHT_STATEMENTS_DIRS in .env.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+    template_dir = str(TEMPLATES_DIR)
+
+    if effective_json:
+        if not os.path.exists(effective_json):
+            print(f"Error: JSON file not found: {effective_json}", file=sys.stderr)
+            sys.exit(1)
+
+        output_dir = os.path.dirname(os.path.abspath(output_path))
         if output_dir:
             os.makedirs(output_dir, exist_ok=True)
         target_json = os.path.join(output_dir, "dashboard_data.json")
 
-        if os.path.abspath(args.json) != os.path.abspath(target_json):
+        if os.path.abspath(effective_json) != os.path.abspath(target_json):
             try:
-                shutil.copy2(args.json, target_json)
-                print(f"✓ Copied existing JSON data from {args.json} to {target_json}")
+                shutil.copy2(effective_json, target_json)
+                print(f"✓ Copied existing JSON data from {effective_json} to {target_json}")
             except Exception as e:
                 print(f"Error copying JSON data: {e}", file=sys.stderr)
                 sys.exit(1)
         else:
             print(f"✓ Using existing JSON data at {target_json}")
 
-        copy_dashboard_assets(template_dir, args.output)
+        copy_dashboard_assets(template_dir, output_path)
 
-        if not args.no_serve:
-            serve_dashboard(args.output, no_open=args.no_open)
+        if not no_serve:
+            serve_dashboard(output_path, no_open=no_open)
         else:
-            if not args.no_open:
-                abs_path = os.path.abspath(args.output)
+            if not no_open:
+                abs_path = os.path.abspath(output_path)
                 print("Opening dashboard in default browser...")
                 webbrowser.open(f"file://{abs_path}")
         sys.exit(0)
 
     # Load custom structures
-    categories = load_categories(args.categories)
-    cards_mapping = load_card_mappings(args.cards)
-    budgets = load_budgets(args.budgets)
+    categories = load_categories(categories_path)
+    cards_mapping = load_card_mappings(cards_path)
+    budgets = load_budgets(budgets_path)
 
     transactions: list[dict[str, Any]] = []
 
-    if args.csv:
-        if not os.path.exists(args.csv):
-            print(f"Error: CSV file not found: {args.csv}", file=sys.stderr)
+    if effective_csv:
+        if not os.path.exists(effective_csv):
+            print(f"Error: CSV file not found: {effective_csv}", file=sys.stderr)
             sys.exit(1)
 
-        print(f"Loading transactions from CSV: {args.csv}")
+        print(f"Loading transactions from CSV: {effective_csv}")
         try:
             transactions = load_transactions_from_csv(
-                args.csv,
-                default_card=args.csv_card,
-                default_account_type=args.csv_account_type,
+                effective_csv,
+                default_card=csv_card,
+                default_account_type=csv_account_type,
             )
         except Exception as e:
-            print(f"Error importing CSV file {args.csv}: {e}", file=sys.stderr)
+            print(f"Error importing CSV file {effective_csv}: {e}", file=sys.stderr)
             sys.exit(1)
     else:
-        if not args.name:
-            print("Error: --name is required when parsing PDF statements directly.", file=sys.stderr)
+        if not name:
+            print(
+                "Error: --name is required when parsing PDF statements (pass --name or set FINSIGHT_NAME in .env).",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
-        password = resolve_password(args.password, prompt_password=args.prompt_password)
+        password = resolve_password(args.password, prompt_password=prompt_password)
         pdf_files: list[str] = []
-        if args.dir:
-            if not os.path.isdir(args.dir):
-                print(f"Error: Directory not found: {args.dir}", file=sys.stderr)
+        if effective_dirs:
+            try:
+                pdf_files = collect_pdf_files_from_dirs(effective_dirs, recursive=not no_recursive)
+            except FileNotFoundError as e:
+                print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
-            pdf_files = discover_pdf_files(args.dir, recursive=not args.no_recursive)
             if not pdf_files:
-                print(f"Error: No PDF files found in directory {args.dir}", file=sys.stderr)
+                print(
+                    f"Error: No PDF files found in directories: {', '.join(effective_dirs)}",
+                    file=sys.stderr,
+                )
                 sys.exit(1)
-        elif args.file:
-            if not os.path.exists(args.file):
-                print(f"Error: File not found: {args.file}", file=sys.stderr)
+        elif effective_file:
+            if not os.path.exists(effective_file):
+                print(f"Error: File not found: {effective_file}", file=sys.stderr)
                 sys.exit(1)
-            pdf_files.append(args.file)
+            pdf_files.append(effective_file)
 
-        if args.sortformat and pdf_files:
-            sort_files_by_date(pdf_files, args.sortformat)
+        if sortformat and pdf_files:
+            sort_files_by_date(pdf_files, sortformat)
 
         print(f"Found {len(pdf_files)} statement PDF(s). Parsing...")
         try:
             result = parse_pdf_batch(
                 pdf_files,
-                args.name,
+                name,
                 password,
                 cards_mapping=cards_mapping,
                 debug=args.debug,
-                strict=args.strict,
+                strict=strict,
             )
         except Exception as e:
             print(f"Error parsing statements: {e}", file=sys.stderr)
@@ -678,26 +776,26 @@ def main() -> None:
         transactions,
         categories,
         api_key=api_key,
-        gemini_cache=args.gemini_cache,
-        enrich_model=args.gemini_model,
-        insights_model=args.gemini_insights_model,
-        strict_scrub=args.strict_scrub,
+        gemini_cache=gemini_cache,
+        enrich_model=gemini_model,
+        insights_model=gemini_insights_model,
+        strict_scrub=strict_scrub,
     )
     if budgets:
         analysis_data["budgets"] = budgets
 
     # Serialize analysis data to JSON
-    save_dashboard_json(analysis_data, args.output)
+    save_dashboard_json(analysis_data, output_path)
 
     # Copy static template HTML and offline assets
-    copy_dashboard_assets(template_dir, args.output)
+    copy_dashboard_assets(template_dir, output_path)
 
     # Serve dashboard locally
-    if not args.no_serve:
-        serve_dashboard(args.output, no_open=args.no_open)
+    if not no_serve:
+        serve_dashboard(output_path, no_open=no_open)
     else:
-        if not args.no_open:
-            abs_path = os.path.abspath(args.output)
+        if not no_open:
+            abs_path = os.path.abspath(output_path)
             print("Opening dashboard in default browser...")
             webbrowser.open(f"file://{abs_path}")
 
