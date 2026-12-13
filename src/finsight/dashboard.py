@@ -56,7 +56,9 @@ def standardize_transactions(
 
         card = tx.get('card', 'Unknown')
         account_type = tx.get('account_type', 'credit')
-        is_payment = (account_type == "credit") and is_bill_payment(desc, payment_patterns)
+        is_payment = bool(tx.get('is_payment')) or (
+            (account_type == "credit") and is_bill_payment(desc, payment_patterns)
+        )
 
         if is_payment:
             standardized.append({
@@ -262,6 +264,84 @@ def calculate_analysis(
     }
 
 
+def build_dashboard_analysis(
+    transactions: list[dict[str, Any]],
+    categories: dict[str, list[str]],
+    api_key: str | None = None,
+    gemini_cache: str = "gemini_cache.json",
+    enrich_model: str | None = None,
+    insights_model: str | None = None,
+    strict_scrub: bool = False,
+) -> dict[str, Any]:
+    """Runs standardization before optional Gemini enrichment and generates scoped insights."""
+    working_txs = standardize_transactions(transactions, categories)
+
+    client = None
+    eff_enrich_model = enrich_model or gemini_processor.DEFAULT_ENRICH_MODEL
+    eff_insights_model = insights_model or enrich_model or gemini_processor.DEFAULT_INSIGHTS_MODEL
+
+    if api_key and gemini_processor:
+        client = gemini_processor.create_gemini_client(api_key)
+        if client is not None:
+            print(f"🤖 Pluggable Gemini enabled. Enriching transactions using Gemini ({eff_enrich_model})...")
+            try:
+                working_txs = gemini_processor.enrich_transactions_with_gemini(
+                    working_txs,
+                    api_key,
+                    categories,
+                    cache_path=gemini_cache,
+                    model=eff_enrich_model,
+                    strict_scrub=strict_scrub,
+                    client=client,
+                )
+            except Exception as e:
+                print(
+                    f"Warning: Gemini transaction enrichment failed: {e}. Falling back to offline analytics.",
+                    file=sys.stderr,
+                )
+    else:
+        print("ℹ️ No Gemini API key provided or processor unavailable. Using offline rules classification.")
+
+    analysis_data = calculate_analysis(working_txs, categories)
+
+    if api_key and client is not None:
+        print("🤖 Generating Smart Spending Insights via Gemini...")
+        insights_by_tab: dict[str, list[dict[str, Any]]] = {}
+        for scope in ("credit", "bank"):
+            scoped_txs = [tx for tx in working_txs if tx.get("account_type", "credit") == scope]
+            if not scoped_txs:
+                continue
+            scoped_stats = calculate_analysis(scoped_txs, categories)
+            try:
+                scoped_insights = gemini_processor.generate_gemini_insights(
+                    scoped_stats,
+                    scoped_txs,
+                    api_key,
+                    model=eff_insights_model,
+                    scope=scope,
+                    cache_path=gemini_cache,
+                    strict_scrub=strict_scrub,
+                    client=client,
+                )
+                if scoped_insights:
+                    insights_by_tab[scope] = scoped_insights
+            except Exception as e:
+                print(
+                    f"Warning: Gemini smart insights generation failed for '{scope}': {e}.",
+                    file=sys.stderr,
+                )
+
+        if insights_by_tab:
+            total_insights = sum(len(v) for v in insights_by_tab.values())
+            print(f"✓ Successfully generated {total_insights} smart Gemini insight(s)!")
+            analysis_data["gemini_insights_by_tab"] = insights_by_tab
+            analysis_data["gemini_insights"] = (
+                insights_by_tab.get("credit") or insights_by_tab.get("bank") or []
+            )
+
+    return analysis_data
+
+
 def save_dashboard_json(data: dict[str, Any], output_file: str) -> str:
     """Saves the computed dashboard analytical dataset into a decoupled JSON file."""
     dashboard_data = {
@@ -274,6 +354,8 @@ def save_dashboard_json(data: dict[str, Any], output_file: str) -> str:
 
     if 'gemini_insights' in data:
         dashboard_data['gemini_insights'] = data['gemini_insights']
+    if 'gemini_insights_by_tab' in data:
+        dashboard_data['gemini_insights_by_tab'] = data['gemini_insights_by_tab']
 
     output_dir = os.path.dirname(os.path.abspath(output_file))
     if output_dir:
@@ -452,7 +534,21 @@ def main() -> None:
     # Pluggable Gemini Configurations
     parser.add_argument("--gemini-key", help="Gemini API Key (can also set GEMINI_API_KEY env var)")
     parser.add_argument("--gemini-cache", default="gemini_cache.json", help="Path to Gemini descriptions cache file")
-    parser.add_argument("--gemini-model", default="gemini-3.5-flash", help="Gemini model to use")
+    parser.add_argument(
+        "--gemini-model",
+        default=None,
+        help="Gemini model override for both enrichment and insights (defaults to flash-lite / 3.6-flash)",
+    )
+    parser.add_argument(
+        "--gemini-insights-model",
+        default=None,
+        help="Gemini model override specifically for generating Smart Insights",
+    )
+    parser.add_argument(
+        "--strict-scrub",
+        action="store_true",
+        help="Aggressively redact UPI handles and personal names before sending descriptions to Gemini",
+    )
 
     args = parser.parse_args()
     template_dir = str(TEMPLATES_DIR)
@@ -572,44 +668,16 @@ def main() -> None:
     print(f"Successfully loaded {len(transactions)} transaction records.")
     transactions.sort(key=lambda x: x['date'])
 
-    # Pluggable Gemini API Enrichment Hooks
     api_key = args.gemini_key or os.environ.get("GEMINI_API_KEY")
-    gemini_insights = []
-
-    if api_key and gemini_processor:
-        print(f"🤖 Pluggable Gemini enabled. Enriching transactions using Gemini ({args.gemini_model})...")
-        try:
-            enriched_txs = gemini_processor.enrich_transactions_with_gemini(
-                transactions,
-                api_key,
-                categories,
-                cache_path=args.gemini_cache,
-                model=args.gemini_model
-            )
-            transactions = enriched_txs
-        except Exception as e:
-            print(f"Warning: Gemini transaction enrichment failed: {e}. Falling back to offline analytics.", file=sys.stderr)
-    else:
-        print("ℹ️ No Gemini API key provided or processor unavailable. Using offline rules classification.")
-
-    # Calculate spending aggregates
-    analysis_data = calculate_analysis(transactions, categories)
-
-    # Pluggable Gemini Spending Insights
-    if api_key and gemini_processor:
-        print("🤖 Generating Smart Spending Insights via Gemini...")
-        try:
-            gemini_insights = gemini_processor.generate_gemini_insights(
-                analysis_data,
-                transactions,
-                api_key,
-                model=args.gemini_model
-            )
-            if gemini_insights:
-                print(f"✓ Successfully generated {len(gemini_insights)} smart Gemini insights!")
-                analysis_data["gemini_insights"] = gemini_insights
-        except Exception as e:
-            print(f"Warning: Gemini smart insights generation failed: {e}. Falling back to offline dashboard.", file=sys.stderr)
+    analysis_data = build_dashboard_analysis(
+        transactions,
+        categories,
+        api_key=api_key,
+        gemini_cache=args.gemini_cache,
+        enrich_model=args.gemini_model,
+        insights_model=args.gemini_insights_model,
+        strict_scrub=args.strict_scrub,
+    )
 
     # Serialize analysis data to JSON
     save_dashboard_json(analysis_data, args.output)
