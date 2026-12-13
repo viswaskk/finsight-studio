@@ -7,6 +7,7 @@ Parses HDFC Credit Cards/Bank Statements, ICICI Credit Cards, and SBI Savings Ac
 import argparse
 import csv
 from datetime import datetime
+import getpass
 import json
 import os
 import re
@@ -1081,8 +1082,25 @@ def is_bill_payment(description: str, payment_patterns: Optional[List[str]] = No
 
 def load_categories(path: str) -> Dict[str, List[str]]:
     """Loads expense category definitions from a JSON configuration."""
+    if not os.path.exists(path):
+        fallback = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "config",
+            os.path.basename(path),
+        )
+        if os.path.exists(fallback):
+            path = fallback
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def resolve_password(cli_password: Optional[str] = "", prompt_password: bool = False) -> str:
+    """Resolves PDF password safely: CLI arg > interactive getpass prompt > FINSIGHT_PDF_PASSWORD env var."""
+    if cli_password:
+        return cli_password
+    if prompt_password:
+        return getpass.getpass("Enter PDF statement password: ")
+    return os.environ.get("FINSIGHT_PDF_PASSWORD", "")
 
 
 def categorize(description: str, categories: Dict[str, List[str]]) -> Optional[str]:
@@ -1177,7 +1195,16 @@ def main() -> None:
     group.add_argument("--file", help="Path to a single PDF statement")
     
     parser.add_argument("--name", required=True, help="Cardholder name as it appears on the statement")
-    parser.add_argument("--password", default="", help="PDF password (if encrypted)")
+    parser.add_argument(
+        "--password",
+        default="",
+        help="PDF password (prefer FINSIGHT_PDF_PASSWORD env var or --prompt-password to avoid shell history)",
+    )
+    parser.add_argument(
+        "--prompt-password",
+        action="store_true",
+        help="Prompt interactively for the PDF password without echoing input",
+    )
     parser.add_argument("--sortformat", help="Date format in filenames for sorting (e.g., %%d-%%m-%%Y)")
     parser.add_argument("--addheaders", action="store_true", help="Add CSV header row to output")
     parser.add_argument("--summary", action="store_true", help="Show summary only (no CSV output)")
@@ -1186,6 +1213,7 @@ def main() -> None:
     parser.add_argument("--debug", action="store_true", help="Enable debug logging to stderr")
     
     args = parser.parse_args()
+    password = resolve_password(args.password, prompt_password=args.prompt_password)
     
     pdf_files: List[str] = []
     if args.dir:
@@ -1223,7 +1251,7 @@ def main() -> None:
     all_transactions: List[Transaction] = []
     for file in pdf_files:
         try:
-            txs = parse_pdf(file, args.name, args.password, cards_mapping=cards_mapping, debug=args.debug)
+            txs = parse_pdf(file, args.name, password, cards_mapping=cards_mapping, debug=args.debug)
             all_transactions.extend(txs)
         except Exception as e:
             print(f"Failed to parse statement {file}: {e}", file=sys.stderr)

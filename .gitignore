@@ -5,6 +5,7 @@
 # Ignore parsed personal transaction data exported for the dashboard
 dashboard_data.json
 dashboard.html
+/dashboard_assets/
 
 # Ignore custom card mappings containing user-specific card details
 cards.json

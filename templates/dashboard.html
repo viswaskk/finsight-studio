@@ -5,10 +5,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Spend & Accounts Analytics Dashboard</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="./dashboard_assets/chart.umd.min.js"></script>
+    <script src="./dashboard_assets/dashboard_core.js"></script>
     <style>
         :root {
             --bg-primary: #090D16;
@@ -34,7 +32,7 @@
         body {
             background-color: var(--bg-primary);
             color: var(--text-primary);
-            font-family: 'Outfit', sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
             min-height: 100vh;
             padding: 2rem;
             line-height: 1.5;
@@ -133,12 +131,6 @@
             margin-bottom: 0.25rem;
         }
 
-        .metric-value.currency::before {
-            content: '₹';
-            margin-right: 2px;
-            font-weight: 500;
-        }
-
         .metric-subtext {
             font-size: 0.8rem;
             color: var(--text-secondary);
@@ -211,6 +203,11 @@
         .insight-card.success {
             border-color: var(--accent-emerald);
             background: rgba(16, 185, 129, 0.02);
+        }
+
+        .insight-card.danger {
+            border-color: var(--accent-rose);
+            background: rgba(239, 68, 68, 0.06);
         }
 
         .insight-card strong {
@@ -451,6 +448,16 @@
             background-color: rgba(16, 185, 129, 0.25);
             color: #34D399;
             font-weight: 600;
+        }
+
+        .badge-gift-vouchers {
+            background-color: rgba(245, 158, 11, 0.15);
+            color: #FBBF24;
+        }
+
+        .badge-upi {
+            background-color: rgba(6, 182, 212, 0.15);
+            color: #22D3EE;
         }
 
         .amount-value {
@@ -735,12 +742,12 @@
         <div class="metrics-grid">
             <div class="metric-card">
                 <div class="metric-label">Net Spending</div>
-                <div id="kpiNetSpending" class="metric-value currency">0.00</div>
+                <div id="kpiNetSpending" class="metric-value">₹ 0.00</div>
                 <div class="metric-subtext">Total Debits - Refunds</div>
             </div>
             <div class="metric-card">
                 <div class="metric-label">Monthly Average</div>
-                <div id="kpiMonthlyAvg" class="metric-value currency">0.00</div>
+                <div id="kpiMonthlyAvg" class="metric-value">₹ 0.00</div>
                 <div class="metric-subtext">Per active month</div>
             </div>
             <div class="metric-card">
@@ -1044,15 +1051,13 @@
 
             overlay.innerHTML = `
                 <div style="background: var(--glass-card); border: 1px solid var(--accent-rose); border-radius: 16px; padding: 2.5rem; max-width: 600px; width: 100%; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5); text-align: left; line-height: 1.6;">
-                    <h2 style="color: var(--accent-rose); font-size: 1.8rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.75rem; font-family: 'Outfit', sans-serif; font-weight: 700;">
+                    <h2 style="color: var(--accent-rose); font-size: 1.8rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.75rem; font-weight: 700;">
                         ⚠️ Load Restriction
                     </h2>
                     <p style="color: var(--text-primary); margin-bottom: 1.25rem; font-size: 1.05rem;">
                         Unable to load <code>dashboard_data.json</code> automatically.
                     </p>
-                    <div style="background: rgba(0, 0, 0, 0.2); border-radius: 8px; padding: 1rem; border: 1px solid var(--glass-border); margin-bottom: 1.5rem; font-family: monospace; font-size: 0.85rem; color: var(--text-secondary); word-break: break-all;">
-                        Error details: ${error.message || error}
-                    </div>
+                    <div id="errorDetailsBox" style="background: rgba(0, 0, 0, 0.2); border-radius: 8px; padding: 1rem; border: 1px solid var(--glass-border); margin-bottom: 1.5rem; font-family: monospace; font-size: 0.85rem; color: var(--text-secondary); word-break: break-all;"></div>
                     <p style="color: var(--text-secondary); margin-bottom: 1.25rem;">
                         Modern web browsers block local file fetching (CORS policy) when opening HTML pages directly using the <code>file://</code> protocol.
                     </p>
@@ -1065,8 +1070,8 @@
                             The script will automatically launch a secure local web server and open the browser for you!
                         </li>
                         <li><strong>Option 2:</strong> Manually run a local server in this folder:
-                            <div style="background: rgba(0, 0, 0, 0.3); padding: 0.5rem 0.75rem; border-radius: 6px; font-family: monospace; color: var(--accent-indigo); margin-top: 0.35rem; border: 1px solid rgba(255,255,255,0.03);">python3 -m http.server 8000</div>
-                            Then visit <a href="http://localhost:8000/dashboard.html" target="_blank" style="color: var(--accent-indigo); text-decoration: underline; font-weight: 500;">http://localhost:8000/dashboard.html</a> in your browser.
+                            <div style="background: rgba(0, 0, 0, 0.3); padding: 0.5rem 0.75rem; border-radius: 6px; font-family: monospace; color: var(--accent-indigo); margin-top: 0.35rem; border: 1px solid rgba(255,255,255,0.03);">python3 -m http.server 8000 --bind 127.0.0.1</div>
+                            Then visit <a href="http://127.0.0.1:8000/dashboard.html" target="_blank" style="color: var(--accent-indigo); text-decoration: underline; font-weight: 500;">http://127.0.0.1:8000/dashboard.html</a> in your browser.
                         </li>
                     </ol>
                     <div style="text-align: right;">
@@ -1076,6 +1081,11 @@
                     </div>
                 </div>
             `;
+            const detailsBox = overlay.querySelector('#errorDetailsBox');
+            if (detailsBox) {
+                const msg = error && error.message ? error.message : String(error || 'Unknown error');
+                detailsBox.textContent = 'Error details: ' + msg;
+            }
             document.body.appendChild(overlay);
         }
 
@@ -1218,17 +1228,25 @@
                 }
 
                 let categoryMatch = false;
-                if (selectedCategory === 'ALL') {
-                    categoryMatch = !tx.is_payment;
-                } else if (selectedCategory === 'Payment') {
-                    categoryMatch = tx.is_payment;
+                if (activeTab === 'bank') {
+                    if (selectedCategory === 'ALL') {
+                        categoryMatch = true;
+                    } else {
+                        categoryMatch = (tx.category === selectedCategory);
+                    }
                 } else {
-                    categoryMatch = (tx.category === selectedCategory);
+                    if (selectedCategory === 'ALL') {
+                        categoryMatch = !tx.is_payment;
+                    } else if (selectedCategory === 'Payment') {
+                        categoryMatch = tx.is_payment;
+                    } else {
+                        categoryMatch = (tx.category === selectedCategory);
+                    }
                 }
                 let outlierMatch = true;
                 if (selectedOutlier !== 'ALL') {
                     const threshold = parseFloat(selectedOutlier);
-                    if (!tx.is_payment && Math.abs(tx.amount) > threshold) {
+                    if ((activeTab === 'bank' || !tx.is_payment) && Math.abs(tx.amount) > threshold) {
                         outlierMatch = false;
                     }
                 }
@@ -1238,60 +1256,28 @@
                 return cardMatch && dateMatch && categoryMatch && textMatch && outlierMatch;
             });
 
-            // Calculate KPIs
-            let netSpending = 0.0;
-            let totalDebited = 0.0;
-            let totalCredited = 0.0;
-            let totalPoints = 0;
-            let paymentCredited = 0.0;
-
-            filtered.forEach(tx => {
-                if (tx.is_payment) {
-                    paymentCredited += tx.amount; // repayments
-                } else {
-                    totalPoints += tx.points;
-                    netSpending += tx.amount; // keeps original sign
-                    if (tx.amount < 0) {
-                        totalDebited += Math.abs(tx.amount);
-                    } else {
-                        totalCredited += tx.amount;
-                    }
-                }
-            });
-
-            // Calculate active months
-            const activeMonths = [...new Set(filtered.filter(tx => !tx.is_payment).map(tx => tx.month))];
-            const numMonths = activeMonths.length || 1;
-            const avgMonthlySpend = netSpending / numMonths;
+            // Calculate KPIs via FinSightCore
+            const creditKpis = FinSightCore.computeCreditKPIs(filtered);
+            const bankKpis = FinSightCore.computeBankKPIs(filtered);
 
             // Update UI KPIs depending on mode
             const metricCards = document.querySelectorAll('.metric-card');
 
             if (activeTab === 'bank') {
-                let totalInflow = 0.0;
-                let totalOutflow = 0.0;
-
-                filtered.forEach(tx => {
-                    if (tx.amount > 0) {
-                        totalInflow += tx.amount;
-                    } else {
-                        totalOutflow += Math.abs(tx.amount);
-                    }
-                });
-
-                const netSavings = totalInflow - totalOutflow;
-                const savingsRate = totalInflow > 0 ? (netSavings / totalInflow) * 100 : 0;
+                const { totalInflow, totalOutflow, netSavings, savingsRate } = bankKpis;
 
                 // Outflow Card
                 metricCards[0].querySelector('.metric-label').textContent = 'Total Outflow (Debits)';
                 const outflowDiv = document.getElementById('kpiNetSpending');
-                outflowDiv.textContent = totalOutflow.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                outflowDiv.textContent = '₹ ' + totalOutflow.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                outflowDiv.style.color = '';
                 metricCards[0].querySelector('.metric-subtext').textContent = 'Outgoing spends & transfers';
 
                 // Inflow Card
                 metricCards[1].querySelector('.metric-label').textContent = 'Total Inflow (Credits)';
                 const inflowDiv = document.getElementById('kpiMonthlyAvg');
-                inflowDiv.textContent = totalInflow.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                inflowDiv.textContent = '₹ ' + totalInflow.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                inflowDiv.style.color = '';
                 metricCards[1].querySelector('.metric-subtext').textContent = 'Incoming deposits & credits';
 
                 // Net Cash Flow Card
@@ -1315,17 +1301,31 @@
                 document.getElementById('titleChartMerchant').textContent = 'Top Outflow Channels / Merchants';
             } else {
                 // Credit Card Mode
+                const { netSpend, avgMonthlySpend, totalPoints } = creditKpis;
+
                 // Net Spending Card
                 metricCards[0].querySelector('.metric-label').textContent = 'Net Spending';
                 const netSpendDiv = document.getElementById('kpiNetSpending');
-                netSpendDiv.textContent = Math.abs(netSpending).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                metricCards[0].querySelector('.metric-subtext').textContent = 'Total Debits - Refunds';
+                if (netSpend < 0) {
+                    netSpendDiv.textContent = '-₹ ' + Math.abs(netSpend).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    netSpendDiv.style.color = 'var(--accent-emerald)';
+                    metricCards[0].querySelector('.metric-subtext').textContent = 'Net Credit (Refunds > Debits)';
+                } else {
+                    netSpendDiv.textContent = '₹ ' + netSpend.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    netSpendDiv.style.color = '';
+                    metricCards[0].querySelector('.metric-subtext').textContent = 'Total Debits - Refunds';
+                }
 
                 // Monthly Average Card
                 metricCards[1].querySelector('.metric-label').textContent = 'Monthly Average';
                 const avgDiv = document.getElementById('kpiMonthlyAvg');
-                avgDiv.textContent = Math.abs(avgMonthlySpend).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                avgDiv.classList.add('currency');
+                if (avgMonthlySpend < 0) {
+                    avgDiv.textContent = '-₹ ' + Math.abs(avgMonthlySpend).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    avgDiv.style.color = 'var(--accent-emerald)';
+                } else {
+                    avgDiv.textContent = '₹ ' + avgMonthlySpend.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    avgDiv.style.color = '';
+                }
                 metricCards[1].querySelector('.metric-subtext').textContent = 'Per active month';
 
                 // Total Points Card
@@ -1350,7 +1350,7 @@
             }
 
             // Render Ledger Table
-            renderTable(filtered, totalPoints, netSpending);
+            renderTable(filtered, creditKpis.totalPoints);
 
             // Calculate covered months dynamically for charts and insights
             let coveredMonths = uniqueMonths;
@@ -1379,10 +1379,10 @@
             renderCharts(filtered, coveredMonths);
 
             // Render Insights
-            renderInsights(filtered, coveredMonths, totalDebited, netSpending);
+            renderInsights(filtered, coveredMonths, creditKpis.totalDebited, creditKpis.netSpend);
         }
 
-        function renderTable(txs, totalPoints, netSpending) {
+        function renderTable(txs, totalPoints) {
             const tbody = document.getElementById('tableBody');
             tbody.innerHTML = '';
 
@@ -1390,8 +1390,8 @@
             const sortedTxs = [...txs].sort((a, b) => {
                 let valA, valB;
                 if (currentSortCol === 0) { // Date
-                    valA = new Date(a.date);
-                    valB = new Date(b.date);
+                    valA = a.date;
+                    valB = b.date;
                 } else if (currentSortCol === 1) { // Category
                     valA = a.category;
                     valB = b.category;
@@ -1415,20 +1415,51 @@
             });
 
             sortedTxs.forEach(tx => {
-                const badgeCls = tx.category.toLowerCase().replace(/ & /g, "-").replace(/ /g, "-");
+                const badgeCls = FinSightCore.sanitizeCssSlug(tx.category);
                 const amtCls = tx.amount > 0 ? "amount-credit" : "amount-spent";
                 const prefix = tx.amount > 0 ? "+" : "";
                 const formattedAmt = "₹ " + prefix + tx.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
                 const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td class="date-cell">${formatToDMY(tx.date)}</td>
-                    <td><span class="badge badge-${badgeCls}">${tx.category}</span></td>
-                    <td>${tx.description}</td>
-                    <td data-value="${tx.points}" style="${activeTab === 'bank' ? 'display: none;' : ''}">${tx.points}</td>
-                    <td class="amount-value ${amtCls}" data-value="${tx.amount}">${formattedAmt}</td>
-                    <td><span style="font-size:0.85rem; color:var(--text-secondary);">${tx.card}</span></td>
-                `;
+
+                const tdDate = document.createElement('td');
+                tdDate.className = 'date-cell';
+                tdDate.textContent = formatToDMY(tx.date);
+                tr.appendChild(tdDate);
+
+                const tdCat = document.createElement('td');
+                const badge = document.createElement('span');
+                badge.className = 'badge badge-' + badgeCls;
+                badge.textContent = tx.category;
+                tdCat.appendChild(badge);
+                tr.appendChild(tdCat);
+
+                const tdDesc = document.createElement('td');
+                tdDesc.textContent = tx.description;
+                tr.appendChild(tdDesc);
+
+                const tdPts = document.createElement('td');
+                tdPts.setAttribute('data-value', String(tx.points));
+                if (activeTab === 'bank') {
+                    tdPts.style.display = 'none';
+                }
+                tdPts.textContent = String(tx.points);
+                tr.appendChild(tdPts);
+
+                const tdAmt = document.createElement('td');
+                tdAmt.className = 'amount-value ' + amtCls;
+                tdAmt.setAttribute('data-value', String(tx.amount));
+                tdAmt.textContent = formattedAmt;
+                tr.appendChild(tdAmt);
+
+                const tdCard = document.createElement('td');
+                const cardSpan = document.createElement('span');
+                cardSpan.style.fontSize = '0.85rem';
+                cardSpan.style.color = 'var(--text-secondary)';
+                cardSpan.textContent = tx.card;
+                tdCard.appendChild(cardSpan);
+                tr.appendChild(tdCard);
+
                 tbody.appendChild(tr);
             });
 
@@ -1499,7 +1530,7 @@
                         responsive: true,
                         maintainAspectRatio: false,
                         plugins: {
-                            legend: { labels: { color: '#9CA3AF', font: { family: 'Outfit' } } },
+                            legend: { labels: { color: '#9CA3AF' } },
                             tooltip: {
                                 callbacks: {
                                     label: function (context) {
@@ -1561,7 +1592,7 @@
                         responsive: true,
                         maintainAspectRatio: false,
                         plugins: {
-                            legend: { labels: { color: '#9CA3AF', font: { family: 'Outfit' } } },
+                            legend: { labels: { color: '#9CA3AF' } },
                             tooltip: {
                                 callbacks: {
                                     label: function (context) {
@@ -1578,9 +1609,11 @@
                 });
             }
 
+            const includeOutflowTx = tx => (activeTab === 'bank' || !tx.is_payment) && tx.amount < 0;
+
             // 2. Category Doughnut Chart
             const categoryTotals = {};
-            filtered.filter(tx => !tx.is_payment && tx.amount < 0).forEach(tx => {
+            filtered.filter(includeOutflowTx).forEach(tx => {
                 categoryTotals[tx.category] = (categoryTotals[tx.category] || 0.0) + Math.abs(tx.amount);
             });
             const sortedCategories = Object.entries(categoryTotals).sort((a, b) => b[1] - a[1]);
@@ -1610,7 +1643,7 @@
                     plugins: {
                         legend: {
                             position: 'right',
-                            labels: { color: '#9CA3AF', font: { family: 'Outfit', size: 11 } }
+                            labels: { color: '#9CA3AF', font: { size: 11 } }
                         },
                         tooltip: {
                             callbacks: {
@@ -1629,7 +1662,7 @@
             // 3. Day of Week Bar Chart
             const daysOrder = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
             const dayTotals = {};
-            filtered.filter(tx => !tx.is_payment && tx.amount < 0).forEach(tx => {
+            filtered.filter(includeOutflowTx).forEach(tx => {
                 const dateParts = tx.date.split(' ')[0].split('-');
                 const dateObj = new Date(dateParts[0], dateParts[1] - 1, dateParts[2]);
                 const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'long' });
@@ -1673,7 +1706,7 @@
 
             // 4. Merchant Bar Chart
             const merchantTotals = {};
-            filtered.filter(tx => !tx.is_payment && tx.amount < 0).forEach(tx => {
+            filtered.filter(includeOutflowTx).forEach(tx => {
                 merchantTotals[tx.merchant] = (merchantTotals[tx.merchant] || 0.0) + Math.abs(tx.amount);
             });
             const sortedMerchants = Object.entries(merchantTotals).sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -1753,7 +1786,7 @@
                             tooltip: {
                                 callbacks: {
                                     label: function (context) {
-                                        return context.parsed.x.toLocaleString('en-IN');
+                                        return '₹' + context.parsed.x.toLocaleString('en-IN');
                                     }
                                 }
                             }
@@ -1787,16 +1820,19 @@
 
         function renderInsights(filtered, monthsList, totalDebited, netSpending) {
             const container = document.getElementById('insightsContainer');
+            const ALLOWED_INSIGHT_TYPES = ['info', 'warning', 'success', 'danger'];
             
             // Check if Gemini insights are active and available
             if (geminiInsights && geminiInsights.length > 0 && activeInsightMode === 'gemini') {
                 let geminiHTML = '';
                 geminiInsights.forEach(ins => {
-                    const typeCls = ins.type || 'info'; // info, warning, success, danger
+                    const rawType = String(ins.type || 'info').toLowerCase();
+                    const typeCls = ALLOWED_INSIGHT_TYPES.includes(rawType) ? rawType : 'info';
                     let icon = '💡';
                     if (typeCls === 'warning') icon = '⚠️';
                     else if (typeCls === 'danger') icon = '🛑';
                     else if (typeCls === 'success') icon = '✨';
+                    const safeMsg = FinSightCore.sanitizeInsightHtml(ins.message);
                     
                     geminiHTML += `
                         <div class="insight-card ${typeCls}">
@@ -1804,7 +1840,7 @@
                                 <span style="font-size: 1.15rem; line-height: 1;">${icon}</span>
                                 <strong style="text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.5px; color: var(--text-primary);">${typeCls} Gemini Coach Alert</strong>
                             </div>
-                            <div style="line-height: 1.5; color: #E5E7EB;">${ins.message}</div>
+                            <div style="line-height: 1.5; color: #E5E7EB;">${safeMsg}</div>
                         </div>`;
                 });
                 container.innerHTML = geminiHTML;
@@ -1816,19 +1852,8 @@
 
             if (activeTab === 'bank') {
                 // ---------------- BANK FLOW DASHBOARD INSIGHTS ----------------
-                let totalInflow = 0.0;
-                let totalOutflow = 0.0;
-
-                filtered.forEach(tx => {
-                    if (tx.amount > 0) {
-                        totalInflow += tx.amount;
-                    } else {
-                        totalOutflow += Math.abs(tx.amount);
-                    }
-                });
-
-                const netSavings = totalInflow - totalOutflow;
-                const savingsRate = totalInflow > 0 ? (netSavings / totalInflow) * 100 : 0;
+                const bankKpis = FinSightCore.computeBankKPIs(filtered);
+                const { totalInflow, totalOutflow, netSavings, savingsRate } = bankKpis;
 
                 // 1. Month-over-month net cash flow comparison
                 const monthlyInflows = monthsList.map(m => {
@@ -1857,7 +1882,7 @@
 
                     insightsHTML += `
                         <div class="insight-card ${typeClass}">
-                            Latest Month (${lm}) net cash flow was a <strong>${verb} of ₹${Math.abs(lmNet).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> (compared to a ${pmVerb} of ₹${Math.abs(pmNet).toLocaleString('en-IN', { maximumFractionDigits: 0 })} in ${pm}).
+                            Latest Month (${FinSightCore.escapeHtml(lm)}) net cash flow was a <strong>${verb} of ₹${Math.abs(lmNet).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> (compared to a ${pmVerb} of ₹${Math.abs(pmNet).toLocaleString('en-IN', { maximumFractionDigits: 0 })} in ${FinSightCore.escapeHtml(pm)}).
                         </div>`;
                 }
 
@@ -1885,7 +1910,7 @@
                     const catPct = totalOutflow > 0 ? (topAmt / totalOutflow * 100.0) : 0.0;
                     insightsHTML += `
                         <div class="insight-card info">
-                            <strong>${topCat}</strong> is your primary outflow channel, accounting for <strong>₹${topAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> (${catPct.toFixed(1)}% of all debits).
+                            <strong>${FinSightCore.escapeHtml(topCat)}</strong> is your primary outflow channel, accounting for <strong>₹${topAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> (${catPct.toFixed(1)}% of all debits).
                         </div>`;
                 }
 
@@ -1924,11 +1949,11 @@
                     if (pmNet > 0) {
                         const diffPct = ((lmNet - pmNet) / pmNet) * 100.0;
                         const arrow = diffPct > 0 ? "increased" : "decreased";
-                        const cardScope = selectedCard !== 'ALL' ? `for card <strong>${selectedCard}</strong> ` : '';
+                        const cardScope = selectedCard !== 'ALL' ? `for card <strong>${FinSightCore.escapeHtml(selectedCard)}</strong> ` : '';
                         const typeClass = diffPct > 15.0 ? 'warning' : 'success';
                         insightsHTML += `
                             <div class="insight-card ${typeClass}">
-                                Your net spending ${cardScope}in the latest month (${lm}) ${arrow} by <strong>${Math.abs(diffPct).toFixed(1)}%</strong> compared to the previous month (${pm}).
+                                Your net spending ${cardScope}in the latest month (${FinSightCore.escapeHtml(lm)}) ${arrow} by <strong>${Math.abs(diffPct).toFixed(1)}%</strong> compared to the previous month (${FinSightCore.escapeHtml(pm)}).
                             </div>`;
                     }
                 }
@@ -1964,7 +1989,7 @@
                     const catPct = totalDebited > 0 ? (topCatAmt / totalDebited * 100.0) : 0.0;
                     insightsHTML += `
                         <div class="insight-card info">
-                            <strong>${topCat}</strong> is the primary spending driver, accounting for <strong>₹${topCatAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> (${catPct.toFixed(1)}% of all debits).
+                            <strong>${FinSightCore.escapeHtml(topCat)}</strong> is the primary spending driver, accounting for <strong>₹${topCatAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> (${catPct.toFixed(1)}% of all debits).
                         </div>`;
                 }
 

@@ -7,13 +7,17 @@ Aggregates statement records, runs analytical aggregates, and generates the inte
 import argparse
 import collections
 import csv
+import getpass
+import http.server
 import json
 import os
 import re
+import shutil
+import socketserver
 import statistics
 import sys
+import urllib.parse
 import webbrowser
-import shutil
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 
@@ -31,13 +35,14 @@ except ImportError:
 
 # Try to import the local PDF parser engine
 try:
-    from src.parser import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings
+    from src.parser import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings, resolve_password
 except ImportError:
     try:
-        from parser import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings
+        from parser import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings, resolve_password
     except ImportError:
         try:
             from parse_statement import parse_pdf, sort_files_by_date, is_bill_payment, load_card_mappings
+            resolve_password = None
         except ImportError:
             DEFAULT_PAYMENT_PATTERNS: List[str] = [
                 "CREDIT CARD PAYMENT",
@@ -58,6 +63,17 @@ except ImportError:
             def load_card_mappings(path: Optional[str]) -> Dict[str, str]:
                 """Fallback definition if run outside the module directory."""
                 return {}
+
+            resolve_password = None
+
+if resolve_password is None:
+    def resolve_password(cli_password: Optional[str] = "", prompt_password: bool = False) -> str:
+        """Resolves PDF password safely: CLI arg > interactive getpass prompt > FINSIGHT_PDF_PASSWORD env var."""
+        if cli_password:
+            return cli_password
+        if prompt_password:
+            return getpass.getpass("Enter PDF statement password: ")
+        return os.environ.get("FINSIGHT_PDF_PASSWORD", "")
 
 
 def load_categories(categories_path: Optional[str]) -> Dict[str, List[str]]:
@@ -109,8 +125,8 @@ def get_clean_merchant(description: str, categories: Dict[str, List[str]]) -> st
         flags=re.IGNORECASE
     )
     # Remove point balance markers (e.g., "+ 295")
-    clean = re.sub(r'\s+[\+\-]\s*\d\s*$', '', clean)
-    clean = re.sub(r'\s+[\+\-]\s*\d\s*,\s*\d\s*$', '', clean)
+    clean = re.sub(r'\s+[\+\-]\s*\d+\s*$', '', clean)
+    clean = re.sub(r'\s+[\+\-]\s*\d[\d,]*\s*$', '', clean)
     # Remove reference and timestamp trailing digits
     clean = re.sub(r'\d{5,}.*$', '', clean)
     clean = clean.strip()
@@ -146,9 +162,9 @@ def standardize_transactions(
                 except ValueError:
                     date_obj = datetime.strptime(date_obj, "%Y-%m-%d")
         
-        is_payment = is_bill_payment(desc, payment_patterns)
         card = tx.get('card', 'Unknown')
         account_type = tx.get('account_type', 'credit')
+        is_payment = (account_type == "credit") and is_bill_payment(desc, payment_patterns)
         
         if is_payment:
             standardized.append({
@@ -166,17 +182,21 @@ def standardize_transactions(
             })
             continue
             
-        # Extract point suffix values (e.g. HDFC card descriptions suffix "+ 295")
-        match = re.search(r'\s+([\+\-]\s*\d+)\s*$', desc)
-        if match:
-            pts_str = match.group(1).replace(" ", "")
-            try:
-                points = int(pts_str)
-            except ValueError:
-                points = int(tx.get('points', 0) or 0)
-            desc = desc[:match.start()].strip()
+        raw_points = int(tx.get('points', 0) or 0)
+        if account_type == "credit" and raw_points == 0:
+            # Extract point suffix values (e.g. HDFC card descriptions suffix "+ 295")
+            match = re.search(r'\s+([\+\-]\s*\d+)\s*$', desc)
+            if match:
+                pts_str = match.group(1).replace(" ", "")
+                try:
+                    points = int(pts_str)
+                    desc = desc[:match.start()].strip()
+                except ValueError:
+                    points = raw_points
+            else:
+                points = raw_points
         else:
-            points = int(tx.get('points', 0) or 0)
+            points = raw_points
             
         standardized.append({
             'date': date_obj,
@@ -211,6 +231,8 @@ def calculate_analysis(
     total_credited = 0.0
     total_points = 0
     
+    all_months = set()
+    all_categories = set()
     monthly_spending = collections.defaultdict(float)
     monthly_credits = collections.defaultdict(float)
     category_spending = collections.defaultdict(float)
@@ -251,12 +273,15 @@ def calculate_analysis(
         })
         
         if is_payment:
-            total_credited += amount
+            if amount > 0:
+                total_credited += amount
             continue
             
         total_points += points
         month_key = date_obj.strftime("%Y-%m")
         day_name = date_obj.strftime("%A")
+        all_months.add(month_key)
+        all_categories.add(assigned_cat)
         
         if amount < 0:
             # Outflow
@@ -278,7 +303,7 @@ def calculate_analysis(
             monthly_credits[month_key] += amount
             
     # Chronological month options
-    unique_months = sorted(list(set(monthly_spending.keys())))
+    unique_months = sorted(all_months)
     num_months = len(unique_months) if unique_months else 1
     avg_monthly_spend = net_spending / num_months
     
@@ -294,7 +319,7 @@ def calculate_analysis(
     # Volatility CV metric
     monthly_net = []
     for m in unique_months:
-        monthly_net.append(monthly_spending[m] - monthly_credits.get(m, 0.0))
+        monthly_net.append(monthly_spending.get(m, 0.0) - monthly_credits.get(m, 0.0))
     
     volatility_cv = 0.0
     volatility_level = "Low"
@@ -329,7 +354,7 @@ def calculate_analysis(
         'num_transactions': len(formatted_transactions),
         'unique_months': unique_months,
         'months_options': months_options,
-        'monthly_spending_values': [monthly_spending[m] for m in unique_months],
+        'monthly_spending_values': [monthly_spending.get(m, 0.0) for m in unique_months],
         'monthly_credits_values': [monthly_credits.get(m, 0.0) for m in unique_months],
         'categories': [c[0] for c in sorted_categories],
         'category_spending': [c[1] for c in sorted_categories],
@@ -338,7 +363,7 @@ def calculate_analysis(
         'merchants': [m[0] for m in sorted_merchants],
         'merchant_spending': [m[1] for m in sorted_merchants],
         'transactions': formatted_transactions,
-        'categories_list': sorted(list(category_spending.keys())),
+        'categories_list': sorted(all_categories),
         'weekend_ratio': weekend_ratio,
         'volatility_cv': volatility_cv,
         'volatility_level': volatility_level
@@ -371,52 +396,129 @@ def save_dashboard_json(data: Dict[str, Any], output_file: str) -> str:
     return json_output_path
 
 
-def serve_dashboard(html_path: str, no_open: bool = False) -> None:
-    """Serves the dashboard directory via lightweight HTTP server."""
-    import http.server
-    import socketserver
-    
-    html_dir = os.path.dirname(os.path.abspath(html_path))
-    html_file = os.path.basename(html_path)
-    
-    class QuietSimpleHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
-        def end_headers(self) -> None:
-            self.send_header('Access-Control-Allow-Origin', '*')
-            super().end_headers()
-        
+ALLOWED_DASHBOARD_ASSETS = {
+    "chart.umd.min.js": "application/javascript; charset=utf-8",
+    "dashboard.css": "text/css; charset=utf-8",
+    "dashboard_core.js": "application/javascript; charset=utf-8",
+    "dashboard.js": "application/javascript; charset=utf-8",
+}
+
+
+def copy_dashboard_assets(template_dir: str, output_html_path: str) -> None:
+    """Copies the dashboard HTML template and static offline assets to the output directory."""
+    abs_output_html = os.path.abspath(output_html_path)
+    output_dir = os.path.dirname(abs_output_html)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+
+    template_html = os.path.join(template_dir, "dashboard.html")
+    if os.path.exists(template_html) and os.path.abspath(template_html) != abs_output_html:
+        try:
+            shutil.copy2(template_html, abs_output_html)
+            print(f"✓ Copied static HTML dashboard template to: {output_html_path}")
+        except Exception as e:
+            print(f"Warning: Could not copy static HTML template: {e}", file=sys.stderr)
+
+    src_assets_dir = os.path.join(template_dir, "dashboard_assets")
+    dst_assets_dir = os.path.join(output_dir, "dashboard_assets")
+    if os.path.isdir(src_assets_dir) and os.path.abspath(src_assets_dir) != os.path.abspath(dst_assets_dir):
+        try:
+            os.makedirs(dst_assets_dir, exist_ok=True)
+            for entry in os.scandir(src_assets_dir):
+                if entry.is_file():
+                    shutil.copy2(entry.path, os.path.join(dst_assets_dir, entry.name))
+        except Exception as e:
+            print(f"Warning: Could not copy dashboard assets: {e}", file=sys.stderr)
+
+
+def create_dashboard_server(
+    html_path: str,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+) -> Tuple[socketserver.TCPServer, int]:
+    """Creates a locked-down localhost HTTP server serving only the dashboard files."""
+    abs_html_path = os.path.abspath(html_path)
+    html_dir = os.path.dirname(abs_html_path)
+    html_file = os.path.basename(abs_html_path)
+    json_path = os.path.join(html_dir, "dashboard_data.json")
+    assets_dir = os.path.join(html_dir, "dashboard_assets")
+
+    class AllowlistedDashboardHandler(http.server.BaseHTTPRequestHandler):
+        def _send_bytes(self, status: int, content_type: str, payload: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self) -> None:
+            req_path = urllib.parse.urlsplit(self.path).path
+            target_file: Optional[str] = None
+            content_type = "application/octet-stream"
+
+            if req_path in ("/", f"/{html_file}"):
+                target_file = abs_html_path
+                content_type = "text/html; charset=utf-8"
+            elif req_path == "/dashboard_data.json":
+                target_file = json_path
+                content_type = "application/json; charset=utf-8"
+            elif req_path.startswith("/dashboard_assets/"):
+                asset_name = req_path[len("/dashboard_assets/"):]
+                if asset_name in ALLOWED_DASHBOARD_ASSETS:
+                    target_file = os.path.join(assets_dir, asset_name)
+                    content_type = ALLOWED_DASHBOARD_ASSETS[asset_name]
+
+            if not target_file or not os.path.isfile(target_file):
+                self._send_bytes(404, "text/plain; charset=utf-8", b"Not Found")
+                return
+
+            try:
+                with open(target_file, "rb") as f:
+                    data = f.read()
+                self._send_bytes(200, content_type, data)
+            except OSError:
+                self._send_bytes(404, "text/plain; charset=utf-8", b"Not Found")
+
         def log_message(self, format: str, *args: Any) -> None:
             pass
-            
-    original_cwd = os.getcwd()
-    os.chdir(html_dir)
-    
+
+    class ReusableTCPServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    httpd = ReusableTCPServer((host, port), AllowlistedDashboardHandler)
+    actual_port = httpd.server_address[1]
+    return httpd, actual_port
+
+
+def serve_dashboard(html_path: str, no_open: bool = False) -> None:
+    """Serves the dashboard via a locked-down localhost HTTP server."""
+    html_file = os.path.basename(os.path.abspath(html_path))
     port = 8000
     server_started = False
-    
+
     while not server_started and port < 9000:
         try:
-            socketserver.TCPServer.allow_reuse_address = True
-            with socketserver.TCPServer(("", port), QuietSimpleHTTPRequestHandler) as httpd:
-                server_started = True
-                print(f"\n==========================================================")
-                print(f"✓ FinSight Studio Analytics Server is now active!")
-                print(f"  ➜  Dashboard: http://localhost:{port}/{html_file}")
-                print(f"  ➜  Data API:  http://localhost:{port}/dashboard_data.json")
-                print(f"==========================================================\n")
+            httpd, actual_port = create_dashboard_server(html_path, host="127.0.0.1", port=port)
+            server_started = True
+            with httpd:
+                print("\n==========================================================")
+                print("✓ FinSight Studio Analytics Server is now active!")
+                print(f"  ➜  Dashboard: http://127.0.0.1:{actual_port}/{html_file}")
+                print(f"  ➜  Data API:  http://127.0.0.1:{actual_port}/dashboard_data.json")
+                print("==========================================================\n")
                 print("Press Ctrl+C to stop the local server and exit.")
-                
+
                 if not no_open:
-                    webbrowser.open(f"http://localhost:{port}/{html_file}")
-                
+                    webbrowser.open(f"http://127.0.0.1:{actual_port}/{html_file}")
+
                 try:
                     httpd.serve_forever()
                 except KeyboardInterrupt:
                     print("\nStopping Spend Analytics local server...")
         except OSError:
             port += 1
-        finally:
-            if server_started:
-                os.chdir(original_cwd)
 
 
 def main() -> None:
@@ -429,7 +531,16 @@ def main() -> None:
     group.add_argument("--json", help="Path to existing dashboard JSON data to serve")
     
     parser.add_argument("--name", help="Cardholder name (required for PDF parsing)")
-    parser.add_argument("--password", default="", help="PDF password (if statements are encrypted)")
+    parser.add_argument(
+        "--password",
+        default="",
+        help="PDF password (prefer FINSIGHT_PDF_PASSWORD env var or --prompt-password to avoid shell history)",
+    )
+    parser.add_argument(
+        "--prompt-password",
+        action="store_true",
+        help="Prompt interactively for the PDF password without echoing input",
+    )
     parser.add_argument("--categories", default="categories.json", help="Path to categories JSON file")
     parser.add_argument("--cards", default="cards.json", help="Path to cards mapping JSON file")
     parser.add_argument("--output", default="dashboard.html", help="Output path for the HTML dashboard")
@@ -444,6 +555,8 @@ def main() -> None:
     parser.add_argument("--gemini-model", default="gemini-3.5-flash", help="Gemini model to use")
     
     args = parser.parse_args()
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    template_dir = os.path.join(os.path.dirname(script_dir), "templates")
     
     if args.json:
         if not os.path.exists(args.json):
@@ -451,6 +564,8 @@ def main() -> None:
             sys.exit(1)
             
         output_dir = os.path.dirname(os.path.abspath(args.output))
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
         target_json = os.path.join(output_dir, "dashboard_data.json")
         
         if os.path.abspath(args.json) != os.path.abspath(target_json):
@@ -463,23 +578,14 @@ def main() -> None:
         else:
             print(f"✓ Using existing JSON data at {target_json}")
             
-        # Copy HTML static template to output folder
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        template_path = os.path.join(os.path.dirname(script_dir), "templates", "dashboard.html")
-        
-        if os.path.exists(template_path) and os.path.abspath(template_path) != os.path.abspath(args.output):
-            try:
-                shutil.copy2(template_path, args.output)
-                print(f"✓ Copied static HTML dashboard template to: {args.output}")
-            except Exception as e:
-                print(f"Warning: Could not copy static HTML template: {e}", file=sys.stderr)
+        copy_dashboard_assets(template_dir, args.output)
                 
         if not args.no_serve:
             serve_dashboard(args.output, no_open=args.no_open)
         else:
             if not args.no_open:
                 abs_path = os.path.abspath(args.output)
-                print(f"Opening dashboard in default browser...")
+                print("Opening dashboard in default browser...")
                 webbrowser.open(f"file://{abs_path}")
         sys.exit(0)
         
@@ -521,6 +627,7 @@ def main() -> None:
             print("Error: --name is required when parsing PDF statements directly.", file=sys.stderr)
             sys.exit(1)
             
+        password = resolve_password(args.password, prompt_password=args.prompt_password)
         pdf_files: List[str] = []
         if args.dir:
             if not os.path.isdir(args.dir):
@@ -547,7 +654,7 @@ def main() -> None:
         try:
             for file_path in pdf_files:
                 print(f"  Parsing: {os.path.basename(file_path)}")
-                parsed_txs = parse_pdf(file_path, args.name, args.password, cards_mapping=cards_mapping, debug=args.debug)
+                parsed_txs = parse_pdf(file_path, args.name, password, cards_mapping=cards_mapping, debug=args.debug)
                 for tx in parsed_txs:
                     transactions.append({
                         'date': tx.date,
@@ -610,16 +717,8 @@ def main() -> None:
     # Serialize analysis data to JSON
     save_dashboard_json(analysis_data, args.output)
     
-    # Copy static template HTML if needed
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    template_path = os.path.join(os.path.dirname(script_dir), "templates", "dashboard.html")
-    
-    if os.path.exists(template_path) and os.path.abspath(template_path) != os.path.abspath(args.output):
-        try:
-            shutil.copy2(template_path, args.output)
-            print(f"✓ Copied static HTML dashboard template to: {args.output}")
-        except Exception as e:
-            print(f"Warning: Could not copy static HTML template: {e}", file=sys.stderr)
+    # Copy static template HTML and offline assets
+    copy_dashboard_assets(template_dir, args.output)
             
     # Serve dashboard locally
     if not args.no_serve:
@@ -627,7 +726,7 @@ def main() -> None:
     else:
         if not args.no_open:
             abs_path = os.path.abspath(args.output)
-            print(f"Opening dashboard in default browser...")
+            print("Opening dashboard in default browser...")
             webbrowser.open(f"file://{abs_path}")
 
 
