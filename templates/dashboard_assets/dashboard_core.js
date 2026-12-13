@@ -419,6 +419,196 @@
         };
     }
 
+    function parseUtcDayTimestamp(dateStr) {
+        if (!dateStr) return null;
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr).trim());
+        if (!m) return null;
+        const year = Number(m[1]);
+        const month = Number(m[2]);
+        const day = Number(m[3]);
+        const ts = Date.UTC(year, month - 1, day);
+        const dt = new Date(ts);
+        if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+            return null;
+        }
+        return { ts: ts, monthKey: m[1] + '-' + m[2], iso: m[1] + '-' + m[2] + '-' + m[3] };
+    }
+
+    function detectRecurringTransactions(transactions, activeTab) {
+        if (!Array.isArray(transactions) || transactions.length === 0) {
+            return { items: [], totalMonthly: 0 };
+        }
+
+        const groups = {};
+        for (let i = 0; i < transactions.length; i++) {
+            const tx = transactions[i];
+            if (!tx) continue;
+            const amount = Number(tx.amount);
+            if (!Number.isFinite(amount) || amount >= 0) continue;
+            if (activeTab === 'credit' && tx.is_payment) continue;
+
+            const parsedDate = parseUtcDayTimestamp(tx.date);
+            if (!parsedDate) continue;
+
+            const rawName = String(tx.merchant || tx.description || '').trim();
+            if (!rawName) continue;
+            const normKey = rawName.toUpperCase().replace(/\s+/g, ' ');
+            if (normKey === 'UNKNOWN') continue;
+
+            if (!groups[normKey]) {
+                groups[normKey] = [];
+            }
+            groups[normKey].push({
+                ts: parsedDate.ts,
+                monthKey: parsedDate.monthKey,
+                iso: parsedDate.iso,
+                absAmount: Math.abs(amount),
+                displayName: rawName,
+                category: String(tx.category || 'Uncategorized')
+            });
+        }
+
+        const items = [];
+        const keys = Object.keys(groups);
+        for (let k = 0; k < keys.length; k++) {
+            const entries = groups[keys[k]];
+            const distinctMonths = {};
+            for (let i = 0; i < entries.length; i++) {
+                distinctMonths[entries[i].monthKey] = true;
+            }
+            if (Object.keys(distinctMonths).length < 3) continue;
+
+            entries.sort((a, b) => a.ts - b.ts);
+
+            const gaps = [];
+            for (let i = 1; i < entries.length; i++) {
+                const diffDays = (entries[i].ts - entries[i - 1].ts) / 86400000;
+                if (diffDays > 0) {
+                    gaps.push(diffDays);
+                }
+            }
+            if (gaps.length < 2) continue;
+
+            gaps.sort((a, b) => a - b);
+            const midGapIdx = Math.floor(gaps.length / 2);
+            const medianGap = gaps.length % 2 === 1
+                ? gaps[midGapIdx]
+                : (gaps[midGapIdx - 1] + gaps[midGapIdx]) / 2;
+            if (medianGap < 20 || medianGap > 40) continue;
+
+            const amounts = entries.map(e => e.absAmount);
+            let sumAmt = 0;
+            for (let i = 0; i < amounts.length; i++) {
+                sumAmt += amounts[i];
+            }
+            const meanAmt = sumAmt / amounts.length;
+            if (meanAmt <= 0) continue;
+
+            let sqDiffSum = 0;
+            for (let i = 0; i < amounts.length; i++) {
+                const diff = amounts[i] - meanAmt;
+                sqDiffSum += diff * diff;
+            }
+            const stdDev = Math.sqrt(sqDiffSum / amounts.length);
+            const cv = stdDev / meanAmt;
+
+            const sortedAmts = amounts.slice().sort((a, b) => a - b);
+            const midAmtIdx = Math.floor(sortedAmts.length / 2);
+            const medianAmt = sortedAmts.length % 2 === 1
+                ? sortedAmts[midAmtIdx]
+                : (sortedAmts[midAmtIdx - 1] + sortedAmts[midAmtIdx]) / 2;
+
+            let maxDevFromMedian = 0;
+            if (medianAmt > 0) {
+                for (let i = 0; i < amounts.length; i++) {
+                    const rel = Math.abs(amounts[i] - medianAmt) / medianAmt;
+                    if (rel > maxDevFromMedian) maxDevFromMedian = rel;
+                }
+            } else {
+                maxDevFromMedian = Infinity;
+            }
+
+            if (cv > 0.15 && maxDevFromMedian > 0.15) continue;
+
+            const latest = entries[entries.length - 1];
+            items.push({
+                merchant: latest.displayName,
+                category: latest.category,
+                avgAmount: meanAmt,
+                occurrences: entries.length,
+                lastDate: latest.iso
+            });
+        }
+
+        items.sort((a, b) => {
+            if (b.avgAmount !== a.avgAmount) return b.avgAmount - a.avgAmount;
+            return a.merchant.localeCompare(b.merchant);
+        });
+
+        let totalMonthly = 0;
+        for (let i = 0; i < items.length; i++) {
+            totalMonthly += items[i].avgAmount;
+        }
+
+        return {
+            items: items,
+            totalMonthly: totalMonthly
+        };
+    }
+
+    function computeBudgetStatus(transactions, budgets, activeTab, activeMonthCount) {
+        if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets)) {
+            return [];
+        }
+
+        const monthMult = Math.max(Number(activeMonthCount) || 1, 1);
+        const spentByCat = {};
+
+        if (Array.isArray(transactions)) {
+            for (let i = 0; i < transactions.length; i++) {
+                const tx = transactions[i];
+                if (!tx) continue;
+                const amount = Number(tx.amount);
+                if (!Number.isFinite(amount) || amount >= 0) continue;
+                if (activeTab === 'credit' && tx.is_payment) continue;
+
+                const cat = String(tx.category || 'Uncategorized');
+                spentByCat[cat] = (spentByCat[cat] || 0) + Math.abs(amount);
+            }
+        }
+
+        const results = [];
+        const categories = Object.keys(budgets);
+        for (let i = 0; i < categories.length; i++) {
+            const category = categories[i];
+            const monthlyLimit = Number(budgets[category]);
+            if (!Number.isFinite(monthlyLimit) || monthlyLimit <= 0) continue;
+
+            const limit = monthlyLimit * monthMult;
+            const spent = spentByCat[category] || 0;
+            const pct = limit > 0 ? (spent / limit) * 100 : 0;
+            const remaining = limit - spent;
+            const status = pct > 100 ? 'exceeded' : (pct >= 80 ? 'warning' : 'ok');
+
+            results.push({
+                category: category,
+                spent: spent,
+                limit: limit,
+                pct: pct,
+                remaining: remaining,
+                status: status
+            });
+        }
+
+        results.sort((a, b) => {
+            if (b.pct !== a.pct) return b.pct - a.pct;
+            if (b.spent !== a.spent) return b.spent - a.spent;
+            return a.category.localeCompare(b.category);
+        });
+
+        return results;
+    }
+
     return {
         escapeHtml: escapeHtml,
         sanitizeInsightHtml: sanitizeInsightHtml,
@@ -434,6 +624,8 @@
         paginateTransactions: paginateTransactions,
         transactionsToCsv: transactionsToCsv,
         computeCreditKPIs: computeCreditKPIs,
-        computeBankKPIs: computeBankKPIs
+        computeBankKPIs: computeBankKPIs,
+        detectRecurringTransactions: detectRecurringTransactions,
+        computeBudgetStatus: computeBudgetStatus
     };
 });

@@ -1,165 +1,122 @@
-# FinSight Studio 📊
+# FinSight Studio
 
-![FinSight Studio Spend Dashboard Preview](assets/dashboard_preview.png)
+Privacy-first financial statement parser and offline-ready personal finance dashboard for Indian credit cards and bank accounts.
 
-A premium, privacy-first, and fully offline financial analytics suite. It parses Credit Card and Savings/Current Bank Account statements (PDF/CSV) into structured data, generating an interactive **Spend Analytics Dashboard** with high-fidelity visualizations and pluggable AI spending insights.
+## Key Features
 
----
+- **Multi-Bank PDF Parsing**: Modular parsers under `src/finsight/parsers/` for HDFC Credit Cards, HDFC Savings/Current Accounts (with running-balance sign reconstruction), ICICI Credit Cards, and SBI Bank Accounts (Format A and Format B).
+- **Portal CSV Import**: Ingest bank and card CSV exports via `--csv` (with `--csv-card` and `--csv-account-type` overrides). For `.xls` or `.xlsx` downloads from bank portals, export/save as `.csv` first.
+- **Cross-Statement Deduplication**: Occurrence-indexed deduplication drops overlapping rows across adjacent statement PDFs while keeping legitimate identical same-day charges within a statement.
+- **100% Offline Interactive Dashboard**: Vendored Chart.js (`chart.umd.min.js`) and system typography require zero external network requests.
+- **Security & Privacy Hardening**: Local preview server binds strictly to `127.0.0.1` with a strict file allowlist (`dashboard.html`, `dashboard_data.json`, and `dashboard_assets/*`), disables permissive CORS, and builds table/insights DOM nodes safely without raw HTML injection.
+- **Analytics & UX**:
+  - Separate **Credit Cards** and **Bank Accounts** views with accurate sign and repayment accounting.
+  - Tab-scoped Card, Category, Month, Indian Financial Year (`Apr–Mar`), and Custom Date filters plus Reset Filters.
+  - Click-to-filter charts across category slices, monthly trend bars, and top merchants.
+  - **Category Budgets** progress cards (`config/budgets.json`) with warning (`>= 80%`) and exceeded (`> 100%`) indicators.
+  - **Recurring Commitments** detector surfacing subscriptions and fixed monthly outflows (`>= 3` months, monthly cadence, low amount variance).
+  - Decoupled table sorting, 150 ms debounced search across merchant/counterparty/narration/card/category, 100-row pagination with Show All, and **Export CSV** (with formula-injection neutralization).
+- **Optional Gemini AI Coach**: Clean up cryptic narrations and generate scoped Coach Insights locally cached in `gemini_cache.json`, with automatic reference/account/phone scrubbing (`--strict-scrub` for aggressive UPI/name redaction).
 
-## 🚀 Core Features
+## Installation
 
-*   **🏦 Multi-Format PDF Parser Engine (`parse_statement.py`)**
-    *   **HDFC Credit Cards**: Parses premium cards (Infinia, Diners Black, Tata Neu, Regalia Gold, Regalia, Millennia, etc.), extracting merchants, reward/Neu/AP points, and exact transaction times.
-    *   **HDFC Savings Accounts**: Parses savings/current account statements, reconstructing running balances and automatically resolving credit/debit sign directions.
-    *   **ICICI Credit Cards**: Standardizes transactions, credit indicators (`CR`), and points from popular cards (e.g., Amazon Pay ICICI).
-    *   **SBI Savings Accounts**: Parsers for combined SBI account statements, supporting both standard Monthly Statements (Format A) and Custom downloaded statements (Format B).
-*   **🔒 Privacy-First Offline Decryption**
-    *   Accepts multiple candidate passwords separated by commas or semicolons (e.g., `--password "pwd1;pwd2"`).
-    *   Automatically tries each password, along with its uppercase and lowercase permutations.
-    *   *100% local processing:* No statements, passwords, or parsed balances ever leave your local machine.
-*   **📊 Decoupled Web Architecture**
-    *   Clean separation of concerns: Python engine computes structured analytics and saves them to `dashboard_data.json`.
-    *   A standalone glassmorphic HTML template (`dashboard.html`) loads, filters, and renders the JSON dataset dynamically.
-*   **📈 High-Fidelity Charting (Chart.js)**
-    *   **Monthly Outflow Trend**: Interactive line curves for gross spending, cash flows, or income baselines.
-    *   **Spend by Category**: High-contrast doughnut breakdown of exact budget distributions.
-    *   **Temporal Spikes**: Outlays aggregated by the day of the week.
-    *   **Top Merchants**: Horizontal bar charts showcasing your primary consumer channels.
-*   **🛠️ Interactive Ledger & Filters**
-    *   **Multi-faceted Filters**: Filter on the fly by Card/Account, Month, or Category.
-    *   **Full-Text Search**: Instantly match records by description or transaction dates.
-    *   **Outlier Exclusion**: Exclude large one-off payments (e.g. > ₹10K, ₹50K, ₹1L) to normalize regular spending trends.
-    *   **Click-to-Sort Headers**: Click any header (Date, Category, Description, Points, Amount, Card) to sort ascending or descending.
-*   **🤖 Pluggable AI Spending Coach & LLM Enrichment**
-    *   **Gemini Merchant Standardizer**: Uses Gemini (defaults to `gemini-3.5-flash`) to automatically extract clean merchant names, counterparties, and standardized categories.
-    *   **Smart Spending Coach**: Generates highly personalized financial suggestions, budget alerts, and actionable savings recommendations.
-    *   **Zero-Cost Local Cache**: Persists enriched descriptions to `gemini_cache.json` to prevent redundant API calls, protecting your quota and privacy.
-
----
-
-## 📦 Installation & Setup
-
-FinSight Studio is offline-first and lightweight. The only required dependency is `pypdf` (and `google-genai` if using pluggable AI features).
+Python 3.10+ is required. Install in editable mode from the repository root:
 
 ```bash
-pip install pypdf google-genai
+# Core PDF/CSV parsing and offline dashboard
+pip install -e .
+
+# Optional: include google-genai for AI enrichment and Smart Coach
+pip install -e ".[ai]"
+
+# Development: include pytest and ruff
+pip install -e ".[dev]"
 ```
 
----
+## Quick Start
 
-## 💻 Usage Workflows
+Try the dashboard immediately using the bundled synthetic dataset:
 
-### 1. Interactive Dashboard (Recommended)
-
-Generate the dashboard from your statements, export the structured dataset, and launch a lightweight web server that automatically opens your default browser.
-
-#### Parse a single PDF statement:
 ```bash
-python generate_dashboard.py \
-  --file /path/to/statement.pdf \
-  --name "YOUR FULL NAME" \
-  --password "PDF_PASSWORD"
+finsight-dashboard --csv assets/demo_data.csv
 ```
 
-#### Parse a directory of multiple PDF statements:
+Or generate from PDF statements without starting a server:
+
 ```bash
-python generate_dashboard.py \
-  --dir /path/to/statements/ \
-  --name "YOUR FULL NAME" \
-  --password "PDF_PASSWORD" \
-  --sortformat "%d-%m-%Y"
+export FINSIGHT_PDF_PASSWORD="your-statement-password"
+finsight-dashboard --dir /path/to/statements --name "YOUR NAME ON STATEMENT" --no-serve --no-open
 ```
 
-#### Parse a pre-aggregated CSV file:
+Backward-compatible wrapper scripts `generate_dashboard.py` and `parse_statement.py` remain supported at the repository root.
+
+## CLI Reference
+
+### `finsight-dashboard`
+
 ```bash
-python generate_dashboard.py --csv transactions.csv
+# Parse a directory of PDFs recursively and open dashboard on 127.0.0.1
+finsight-dashboard --dir ./statements --name "CARDHOLDER NAME"
+
+# Prompt interactively for PDF password (recommended over --password)
+finsight-dashboard --file statement.pdf --name "CARDHOLDER NAME" --prompt-password
+
+# Import a bank CSV export with an explicit account label and type
+finsight-dashboard --csv bank_export.csv --csv-card "HDFC Savings (*9012)" --csv-account-type bank
+
+# Scan only top-level directory and fail fast on any corrupt/unsupported PDF
+finsight-dashboard --dir ./statements --name "CARDHOLDER NAME" --no-recursive --strict
+
+# Optional Gemini enrichment + Smart Insights (reads GEMINI_API_KEY env var if --gemini-key omitted)
+finsight-dashboard --csv assets/demo_data.csv --strict-scrub
 ```
 
-#### Serve an existing pre-computed JSON backup:
+Key options:
+- `--categories PATH`, `--cards PATH`, `--budgets PATH`: override config file paths (default resolution checks working directory first, then `config/`).
+- `--gemini-model` / `--gemini-insights-model`: override default Gemini models (`gemini-3.5-flash-lite` for batch description cleanup, `gemini-3.6-flash` for insights).
+- `--strict-scrub`: aggressively redact UPI handles and personal names before sending descriptions to Gemini.
+
+### `finsight-parse`
+
+Export standardized CSV data directly to stdout or inspect category summaries:
+
 ```bash
-python generate_dashboard.py --json dashboard_data.json
+finsight-parse --dir ./statements --name "CARDHOLDER NAME" --addheaders > transactions.csv
+finsight-parse --dir ./statements --name "CARDHOLDER NAME" --summary --categories config/categories.json
 ```
 
-#### Options list:
-*   `--file <path>`: Path to a single statement PDF.
-*   `--dir <path>`: Path to a directory of PDF statements.
-*   `--csv <path>`: Path to pre-parsed transaction CSV file.
-*   `--json <path>`: Path to an existing pre-computed JSON data file.
-*   `--name <name>`: Cardholder name as printed on the statement (required for PDF parsing).
-*   `--password <pwd>`: Password string (can list multiple separated by `;` or `,`).
-*   `--sortformat <fmt>`: Date pattern in filenames (e.g., `%d-%m-%Y`) to ensure multi-statement batches sort chronologically.
-*   `--categories <path>`: Path to custom categories JSON configuration (defaults to `categories.json`).
-*   `--cards <path>`: Path to custom card/account mapping JSON file (defaults to `cards.json`).
-*   `--output <path>`: Path to save the dashboard HTML file (defaults to `dashboard.html`).
-*   `--no-open`: Prevents launching the browser window automatically.
-*   `--no-serve`: Disables launching the local HTTP server.
-*   `--gemini-key <key>`: Gemini API key to enable AI enrichment and insights. Can also be set via `GEMINI_API_KEY` environment variable.
-*   `--gemini-cache <path>`: Path to persistent descriptions cache (defaults to `gemini_cache.json`).
-*   `--gemini-model <model>`: Gemini model to invoke (defaults to `gemini-3.5-flash`).
+## Configuration (`config/`)
 
----
+Personal config files are gitignored so private card details, merchant overrides, and budgets stay local:
 
-### 2. Raw Data Exports & Command Line Summaries
-
-Export transactions directly to standard CSV or print category breakdown summaries directly to your terminal.
-
-#### Export merged transactions to CSV:
-```bash
-python parse_statement.py \
-  --dir /path/to/statements/ \
-  --name "YOUR FULL NAME" \
-  --password "PDF_PASSWORD" \
-  --addheaders > transactions.csv
-```
-
-#### Print category breakdowns and statistics to console:
-```bash
-python parse_statement.py \
-  --file /path/to/statement.pdf \
-  --name "YOUR FULL NAME" \
-  --password "PDF_PASSWORD" \
-  --summary \
-  --categories categories.json
-```
-
-#### Options list:
-*   `--addheaders`: Adds a headers row to the top of the CSV output (`Date, Description, Points, Amount, Card`).
-*   `--summary`: Outputs a fully formatted terminal statistics panel instead of raw CSV lines.
-
----
-
-## 🏷️ Custom Categorization Rules
-
-Customize how transaction descriptions map to budget categories by editing `categories.json`. Keyword matching is **case-insensitive**.
+- `config/categories.json`: Tracked generic category keyword rules.
+- `config/categories.local.json`: Optional gitignored overrides deep-merged on top of `categories.json`.
+- `config/cards.json`: Copy `config/cards.json.example` to map masked account digits or PDF filename prefixes to friendly names.
+- `config/budgets.json`: Copy `config/budgets.json.example` to set monthly category limits:
 
 ```json
 {
-  "Food & Dining": ["SWIGGY", "ZOMATO", "DOMINOS", "STARBUCKS"],
-  "Travel": ["UBER", "OLA", "IRCTC", "MAKEMYTRIP"],
-  "Shopping": ["AMAZON", "FLIPKART", "MYNTRA", "AJIO"],
-  "Groceries": ["BIGBASKET", "DMART", "BLINKIT", "ZEPTO"]
+  "Food & Dining": 15000,
+  "Groceries": 12000,
+  "Shopping": 15000,
+  "Travel": 20000,
+  "Utilities": 6000
 }
 ```
 
----
+## Privacy & Gemini AI
 
-## 💳 Custom Card & Account Mapping
+- By default, **zero network requests** are made during parsing or dashboard viewing.
+- Gemini API calls occur only when you pass `--gemini-key` or set `GEMINI_API_KEY`.
+- Before calling Gemini, transaction strings have long reference IDs, card/account digit sequences, and 10-digit phone numbers redacted (plus UPI handles/names when `--strict-scrub` is enabled).
+- Both batch merchant cleanup and insight generation are cached atomically per batch in `gemini_cache.json` keyed on scrubbed inputs and a SHA-256 summary fingerprint so unchanged re-runs avoid repeat API calls.
 
-The engine automatically detects issuers, last 4 digits, and product types (e.g., `HDFC Diners Black (*5678)`). If you want to override or set custom display names, create a `cards.json` file in the root folder:
+## Development & Verification
 
-```json
-{
-  "1234": "My Primary Infinia",
-  "5678": "Regalia Gold Business",
-  "9012": "Personal Savings Account",
-  "3456": "Amazon Pay ICICI"
-}
+Run the Python test suite, Node JS unit tests, and linter from the repository root:
+
+```bash
+python3 -m pytest -v
+node --test tests/js/*.test.mjs
+ruff check .
 ```
-
----
-
-## 🛡️ Privacy Commitment
-
-1.  **Offline-First Integrity**: Statement decryption, extraction, balance computation, and HTML visualization happen 100% offline. No details leave your computer.
-2.  **Clean String Processing**: Personal indices, city names, reference codes, and transaction IDs are scrubbed locally to generate clean establishment identifiers.
-3.  **API Optimization**: All Gemini classifications are cached locally to `gemini_cache.json`. Once descriptions are resolved, zero external API calls are made.

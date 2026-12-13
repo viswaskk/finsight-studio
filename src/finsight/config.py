@@ -2,6 +2,7 @@
 
 import getpass
 import json
+import math
 import os
 import re
 import sys
@@ -136,6 +137,35 @@ def load_card_mappings(path: str | None) -> dict[str, str]:
     except Exception as e:
         print(f"Warning: Could not load cards mapping from {resolved}: {e}", file=sys.stderr)
         return {}
+
+
+def load_budgets(path: str | None) -> dict[str, float]:
+    """Loads monthly category budget limits from JSON, ignoring malformed or non-positive entries."""
+    resolved = resolve_config_path(path)
+    if not resolved:
+        return {}
+    try:
+        with open(resolved, encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception as e:
+        print(f"Warning: Could not load budgets from {resolved}: {e}", file=sys.stderr)
+        return {}
+
+    if not isinstance(raw, dict):
+        print(f"Warning: Budgets file {resolved} must be a JSON object mapping categories to amounts.", file=sys.stderr)
+        return {}
+
+    budgets: dict[str, float] = {}
+    for category, limit in raw.items():
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)):
+            print(f"Warning: Skipping non-numeric budget for '{category}': {limit!r}", file=sys.stderr)
+            continue
+        val = float(limit)
+        if not math.isfinite(val) or val <= 0:
+            print(f"Warning: Skipping non-positive budget for '{category}': {limit!r}", file=sys.stderr)
+            continue
+        budgets[str(category)] = val
+    return budgets
 
 
 def _pattern_matches(description: str, pattern: str) -> bool:

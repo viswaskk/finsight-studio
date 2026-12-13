@@ -4,6 +4,7 @@
     let allTransactions = [];
     let geminiInsights = null;
     let geminiInsightsByTab = null;
+    let budgetsConfig = {};
     let activeInsightMode = 'gemini';
 
     let activeTab = 'credit';
@@ -60,6 +61,7 @@
                 allTransactions = Array.isArray(data.transactions) ? data.transactions : [];
                 geminiInsights = data.gemini_insights || null;
                 geminiInsightsByTab = data.gemini_insights_by_tab || null;
+                budgetsConfig = (data.budgets && typeof data.budgets === 'object') ? data.budgets : {};
 
                 hasCreditCards = allTransactions.some(tx => (tx.account_type || 'credit') === 'credit');
                 hasBankAccounts = allTransactions.some(tx => tx.account_type === 'bank');
@@ -481,6 +483,164 @@
 
         renderCharts(filtered, coveredMonths);
         renderInsights(filtered, coveredMonths, creditKpis.totalDebited);
+        renderBudgets();
+        renderRecurring();
+    }
+
+    function renderBudgets() {
+        const section = document.getElementById('budgetsSection');
+        const container = document.getElementById('budgetsContainer');
+        const metaEl = document.getElementById('budgetsHeaderMeta');
+        if (!section || !container) return;
+
+        const hasBudgets = budgetsConfig && typeof budgetsConfig === 'object' && Object.keys(budgetsConfig).length > 0;
+        if (!hasBudgets || !allTransactions.length) {
+            section.style.display = 'none';
+            return;
+        }
+
+        const selectedCard = document.getElementById('cardFilter').value;
+        const selectedMonth = document.getElementById('monthFilter').value;
+        const startDate = document.getElementById('startDate').value;
+        const endDate = document.getElementById('endDate').value;
+        const outlierMode = document.getElementById('outlierFilter').value;
+        const activeCategory = document.getElementById('categoryFilter').value;
+
+        const scopedTxs = FinSightCore.filterTransactions(allTransactions, {
+            activeTab: activeTab,
+            card: selectedCard,
+            month: selectedMonth,
+            startDate: startDate,
+            endDate: endDate,
+            outlierMode: outlierMode
+        });
+
+        const monthSet = new Set();
+        for (let i = 0; i < scopedTxs.length; i++) {
+            if (scopedTxs[i].month) monthSet.add(scopedTxs[i].month);
+        }
+        const activeMonthCount = Math.max(monthSet.size, 1);
+
+        const items = FinSightCore.computeBudgetStatus(scopedTxs, budgetsConfig, activeTab, activeMonthCount);
+        if (!items.length) {
+            section.style.display = 'none';
+            return;
+        }
+
+        section.style.display = 'block';
+        if (metaEl) {
+            metaEl.textContent = activeMonthCount > 1
+                ? `Scaled for ${activeMonthCount} active months · Click card to filter`
+                : 'Monthly limits · Click card to filter';
+        }
+
+        container.textContent = '';
+        items.forEach(item => {
+            const card = document.createElement('div');
+            card.className = 'budget-card';
+            if (activeCategory === item.category) {
+                card.style.borderColor = 'var(--accent-blue)';
+            }
+            card.title = 'Click to filter by ' + item.category;
+            card.addEventListener('click', () => toggleCategoryFilter(item.category));
+
+            const top = document.createElement('div');
+            top.className = 'budget-card-top';
+
+            const catSpan = document.createElement('span');
+            catSpan.className = 'budget-category';
+            catSpan.textContent = item.category;
+
+            const pctSpan = document.createElement('span');
+            pctSpan.className = 'budget-pct ' + item.status;
+            pctSpan.textContent = `${item.pct.toFixed(0)}%`;
+
+            top.appendChild(catSpan);
+            top.appendChild(pctSpan);
+
+            const track = document.createElement('div');
+            track.className = 'budget-progress-track';
+            const fill = document.createElement('div');
+            fill.className = 'budget-progress-fill ' + item.status;
+            fill.style.width = `${Math.min(Math.max(item.pct, 0), 100).toFixed(1)}%`;
+            track.appendChild(fill);
+
+            const amounts = document.createElement('div');
+            amounts.className = 'budget-amounts';
+            const spentSpan = document.createElement('span');
+            spentSpan.textContent = `₹${Math.round(item.spent).toLocaleString('en-IN')} / ₹${Math.round(item.limit).toLocaleString('en-IN')}`;
+            const remSpan = document.createElement('span');
+            remSpan.textContent = item.remaining >= 0
+                ? `₹${Math.round(item.remaining).toLocaleString('en-IN')} left`
+                : `₹${Math.round(Math.abs(item.remaining)).toLocaleString('en-IN')} over`;
+
+            amounts.appendChild(spentSpan);
+            amounts.appendChild(remSpan);
+
+            card.appendChild(top);
+            card.appendChild(track);
+            card.appendChild(amounts);
+            container.appendChild(card);
+        });
+    }
+
+    function renderRecurring() {
+        const section = document.getElementById('recurringSection');
+        const container = document.getElementById('recurringContainer');
+        const metaEl = document.getElementById('recurringTotalMeta');
+        if (!section || !container) return;
+
+        if (!allTransactions.length) {
+            section.style.display = 'none';
+            return;
+        }
+
+        const selectedCard = document.getElementById('cardFilter').value;
+        const activeSearch = document.getElementById('searchInput').value.trim().toLowerCase();
+
+        const scopedTxs = FinSightCore.filterTransactions(allTransactions, {
+            activeTab: activeTab,
+            card: selectedCard
+        });
+
+        const result = FinSightCore.detectRecurringTransactions(scopedTxs, activeTab);
+        if (!result.items.length) {
+            section.style.display = 'none';
+            return;
+        }
+
+        section.style.display = 'block';
+        if (metaEl) {
+            metaEl.textContent = `Est. ₹${Math.round(result.totalMonthly).toLocaleString('en-IN')}/mo across ${result.items.length} recurring payee${result.items.length === 1 ? '' : 's'} · Click to filter`;
+        }
+
+        container.textContent = '';
+        result.items.forEach(item => {
+            const card = document.createElement('div');
+            card.className = 'recurring-card';
+            if (activeSearch && activeSearch === item.merchant.toLowerCase()) {
+                card.style.borderColor = 'var(--accent-purple)';
+            }
+            card.title = 'Click to filter ledger by ' + item.merchant;
+            card.addEventListener('click', () => toggleSearchMerchant(item.merchant));
+
+            const merchEl = document.createElement('div');
+            merchEl.className = 'recurring-merchant';
+            merchEl.textContent = item.merchant;
+
+            const amtEl = document.createElement('div');
+            amtEl.className = 'recurring-amount';
+            amtEl.textContent = `₹${Math.round(item.avgAmount).toLocaleString('en-IN')}/mo`;
+
+            const subEl = document.createElement('div');
+            subEl.className = 'recurring-sub';
+            subEl.textContent = `${item.category} · ${item.occurrences} charges · Last ${FinSightCore.formatToDMY(item.lastDate)}`;
+
+            card.appendChild(merchEl);
+            card.appendChild(amtEl);
+            card.appendChild(subEl);
+            container.appendChild(card);
+        });
     }
 
     function updateSortIndicators() {

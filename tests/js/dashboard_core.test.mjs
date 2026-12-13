@@ -210,3 +210,91 @@ test('5000-row filter + sort + paginate executes within 250ms budget', () => {
     assert.equal(paged.items.length, 100);
     assert.ok(elapsed < 250, `Expected <250ms, took ${elapsed.toFixed(1)}ms`);
 });
+
+test('detectRecurringTransactions identifies monthly subscriptions and filters non-recurring spend', () => {
+    const txs = [
+        // Qualifying fixed subscription across 3 months
+        { date: '2026-01-05', merchant: 'Netflix', category: 'Entertainment', amount: -649, is_payment: false },
+        { date: '2026-02-05', merchant: 'NETFLIX', category: 'Entertainment', amount: -649, is_payment: false },
+        { date: '2026-03-05', merchant: 'Netflix', category: 'Entertainment', amount: -649, is_payment: false },
+
+        // Qualifying slight variance (<15%) utility across 4 months
+        { date: '2026-01-12', merchant: 'Jio Fiber', category: 'Utilities', amount: -999, is_payment: false },
+        { date: '2026-02-11', merchant: 'Jio Fiber', category: 'Utilities', amount: -1020, is_payment: false },
+        { date: '2026-03-13', merchant: 'Jio Fiber', category: 'Utilities', amount: -980, is_payment: false },
+        { date: '2026-04-12', merchant: 'Jio Fiber', category: 'Utilities', amount: -1001, is_payment: false },
+
+        // Excluded: high variance (>15% CV and spread)
+        { date: '2026-01-08', merchant: 'Amazon', category: 'Shopping', amount: -300, is_payment: false },
+        { date: '2026-02-09', merchant: 'Amazon', category: 'Shopping', amount: -4500, is_payment: false },
+        { date: '2026-03-10', merchant: 'Amazon', category: 'Shopping', amount: -950, is_payment: false },
+
+        // Excluded: only 2 distinct months
+        { date: '2026-01-20', merchant: 'CultFit', category: 'Healthcare', amount: -1500, is_payment: false },
+        { date: '2026-02-20', merchant: 'CultFit', category: 'Healthcare', amount: -1500, is_payment: false },
+
+        // Excluded: irregular frequent cadence (weekly -> median gap < 20 days)
+        { date: '2026-01-02', merchant: 'Swiggy', category: 'Food & Dining', amount: -400, is_payment: false },
+        { date: '2026-01-09', merchant: 'Swiggy', category: 'Food & Dining', amount: -410, is_payment: false },
+        { date: '2026-02-03', merchant: 'Swiggy', category: 'Food & Dining', amount: -395, is_payment: false },
+        { date: '2026-02-10', merchant: 'Swiggy', category: 'Food & Dining', amount: -405, is_payment: false },
+        { date: '2026-03-04', merchant: 'Swiggy', category: 'Food & Dining', amount: -400, is_payment: false },
+        { date: '2026-03-11', merchant: 'Swiggy', category: 'Food & Dining', amount: -400, is_payment: false },
+
+        // Excluded on credit tab because is_payment=true
+        { date: '2026-01-15', merchant: 'HDFC BillPay', category: 'Payment', amount: -10000, is_payment: true },
+        { date: '2026-02-15', merchant: 'HDFC BillPay', category: 'Payment', amount: -10000, is_payment: true },
+        { date: '2026-03-15', merchant: 'HDFC BillPay', category: 'Payment', amount: -10000, is_payment: true },
+    ];
+
+    const creditRes = core.detectRecurringTransactions(txs, 'credit');
+    assert.equal(creditRes.items.length, 2);
+    assert.equal(creditRes.items[0].merchant, 'Jio Fiber');
+    assert.equal(creditRes.items[0].occurrences, 4);
+    assert.equal(creditRes.items[0].avgAmount, 1000);
+    assert.equal(creditRes.items[0].lastDate, '2026-04-12');
+    assert.equal(creditRes.items[1].merchant, 'Netflix');
+    assert.equal(creditRes.items[1].avgAmount, 649);
+    assert.equal(creditRes.totalMonthly, 1649);
+
+    // On bank tab, recurring is_payment outflows (e.g., Autopay/SIP) are included
+    const bankRes = core.detectRecurringTransactions(txs, 'bank');
+    assert.equal(bankRes.items.length, 3);
+    assert.equal(bankRes.items[0].merchant, 'HDFC BillPay');
+});
+
+test('computeBudgetStatus computes ok/warning/exceeded and scales by activeMonthCount', () => {
+    const txs = [
+        { category: 'Food & Dining', amount: -8500, is_payment: false },
+        { category: 'Food & Dining', amount: 500, is_payment: false }, // refund ignored in spend sum
+        { category: 'Entertainment', amount: -1200, is_payment: false },
+        { category: 'Payment', amount: -50000, is_payment: true },
+    ];
+    const budgets = {
+        'Food & Dining': 10000,   // 85% -> warning (for 1 month)
+        'Entertainment': 1000,    // 120% -> exceeded (for 1 month)
+        'Groceries': 5000,        // 0% -> ok
+    };
+
+    const singleMonth = core.computeBudgetStatus(txs, budgets, 'credit', 1);
+    assert.equal(singleMonth.length, 3);
+    assert.equal(singleMonth[0].category, 'Entertainment');
+    assert.equal(singleMonth[0].status, 'exceeded');
+    assert.equal(singleMonth[0].remaining, -200);
+
+    assert.equal(singleMonth[1].category, 'Food & Dining');
+    assert.equal(singleMonth[1].status, 'warning');
+    assert.equal(Math.round(singleMonth[1].pct), 85);
+
+    assert.equal(singleMonth[2].category, 'Groceries');
+    assert.equal(singleMonth[2].status, 'ok');
+    assert.equal(singleMonth[2].spent, 0);
+
+    // Across 2 active months, monthly limits double
+    const twoMonths = core.computeBudgetStatus(txs, budgets, 'credit', 2);
+    const ent2 = twoMonths.find(b => b.category === 'Entertainment');
+    assert.equal(ent2.limit, 2000);
+    assert.equal(ent2.pct, 60);
+    assert.equal(ent2.status, 'ok');
+});
+

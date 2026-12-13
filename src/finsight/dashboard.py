@@ -24,6 +24,7 @@ from finsight.config import (
     categorize_transaction,
     get_clean_merchant,
     is_bill_payment,
+    load_budgets,
     load_card_mappings,
     load_categories,
     parse_iso_date,
@@ -356,6 +357,8 @@ def save_dashboard_json(data: dict[str, Any], output_file: str) -> str:
         dashboard_data['gemini_insights'] = data['gemini_insights']
     if 'gemini_insights_by_tab' in data:
         dashboard_data['gemini_insights_by_tab'] = data['gemini_insights_by_tab']
+    if data.get('budgets'):
+        dashboard_data['budgets'] = data['budgets']
 
     output_dir = os.path.dirname(os.path.abspath(output_file))
     if output_dir:
@@ -517,6 +520,7 @@ def main() -> None:
     )
     parser.add_argument("--categories", default="categories.json", help="Path to categories JSON file")
     parser.add_argument("--cards", default="cards.json", help="Path to cards mapping JSON file")
+    parser.add_argument("--budgets", default="budgets.json", help="Path to monthly category budgets JSON file")
     parser.add_argument("--output", default="dashboard.html", help="Output path for the HTML dashboard")
     parser.add_argument("--sortformat", help="Date format in PDF filenames for sorting (e.g., %%d-%%m-%%Y)")
     parser.add_argument("--no-open", action="store_true", help="Do not open dashboard in browser automatically")
@@ -587,6 +591,7 @@ def main() -> None:
     # Load custom structures
     categories = load_categories(args.categories)
     cards_mapping = load_card_mappings(args.cards)
+    budgets = load_budgets(args.budgets)
 
     transactions: list[dict[str, Any]] = []
 
@@ -678,6 +683,8 @@ def main() -> None:
         insights_model=args.gemini_insights_model,
         strict_scrub=args.strict_scrub,
     )
+    if budgets:
+        analysis_data["budgets"] = budgets
 
     # Serialize analysis data to JSON
     save_dashboard_json(analysis_data, args.output)
