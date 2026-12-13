@@ -55,7 +55,9 @@ def test_server_binds_localhost_and_allowlists_files(tmp_path):
             ("/dashboard.html", "text/html"),
             ("/dashboard_data.json", "application/json"),
             ("/dashboard_assets/chart.umd.min.js", "application/javascript"),
+            ("/dashboard_assets/dashboard.css", "text/css"),
             ("/dashboard_assets/dashboard_core.js", "application/javascript"),
+            ("/dashboard_assets/dashboard.js", "application/javascript"),
         ]:
             status, headers, body = _http_get(base + allowed_path)
             assert status == 200, f"Expected 200 for {allowed_path}, got {status}"
@@ -85,10 +87,14 @@ def test_server_binds_localhost_and_allowlists_files(tmp_path):
 
 def test_offline_dashboard_has_no_external_urls_and_vendored_chartjs():
     html_text = (PROJECT_ROOT / "templates" / "dashboard.html").read_text(encoding="utf-8")
+    css_text = (PROJECT_ROOT / "templates" / "dashboard_assets" / "dashboard.css").read_text(encoding="utf-8")
     assert not re.search(r'<script[^>]+src=["\']https?://', html_text, re.IGNORECASE)
     assert not re.search(r'<link[^>]+href=["\']https?://', html_text, re.IGNORECASE)
+    assert not re.search(r'https?://', css_text, re.IGNORECASE)
+    assert "./dashboard_assets/dashboard.css" in html_text
     assert "./dashboard_assets/chart.umd.min.js" in html_text
     assert "./dashboard_assets/dashboard_core.js" in html_text
+    assert "./dashboard_assets/dashboard.js" in html_text
 
     chart_js = PROJECT_ROOT / "templates" / "dashboard_assets" / "chart.umd.min.js"
     assert chart_js.is_file()
