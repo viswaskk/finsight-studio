@@ -6,7 +6,6 @@ Aggregates statement records, runs analytical aggregates, and generates the inte
 
 import argparse
 import collections
-import csv
 import http.server
 import json
 import os
@@ -30,7 +29,12 @@ from finsight.config import (
     parse_iso_date,
     resolve_password,
 )
-from finsight.parser import parse_pdf, sort_files_by_date
+from finsight.parsers import (
+    discover_pdf_files,
+    load_transactions_from_csv,
+    parse_pdf_batch,
+    sort_files_by_date,
+)
 from finsight.paths import TEMPLATES_DIR
 
 
@@ -435,6 +439,14 @@ def main() -> None:
     parser.add_argument("--sortformat", help="Date format in PDF filenames for sorting (e.g., %%d-%%m-%%Y)")
     parser.add_argument("--no-open", action="store_true", help="Do not open dashboard in browser automatically")
     parser.add_argument("--no-serve", action="store_true", help="Do not start the local HTTP web server")
+    parser.add_argument("--no-recursive", action="store_true", help="Do not scan subdirectories when using --dir")
+    parser.add_argument("--strict", action="store_true", help="Fail immediately on any corrupt/unsupported PDF")
+    parser.add_argument("--csv-card", help="Default Card/Account label when importing bank CSV exports")
+    parser.add_argument(
+        "--csv-account-type",
+        choices=["credit", "bank"],
+        help="Override account type when importing CSV exports",
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging for PDF parsing")
 
     # Pluggable Gemini Configurations
@@ -488,21 +500,15 @@ def main() -> None:
             sys.exit(1)
 
         print(f"Loading transactions from CSV: {args.csv}")
-        with open(args.csv, encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                date_obj = parse_iso_date(row['Date'])
-
-                card_name = row.get('Card', 'Unknown')
-                account_type = "bank" if "sbi" in card_name.lower() or "savings" in card_name.lower() or "account" in card_name.lower() else "credit"
-                transactions.append({
-                    'date': date_obj,
-                    'description': row['Description'],
-                    'points': int(row.get('Points', 0) or 0),
-                    'amount': float(row['Amount']),
-                    'card': card_name,
-                    'account_type': account_type
-                })
+        try:
+            transactions = load_transactions_from_csv(
+                args.csv,
+                default_card=args.csv_card,
+                default_account_type=args.csv_account_type,
+            )
+        except Exception as e:
+            print(f"Error importing CSV file {args.csv}: {e}", file=sys.stderr)
+            sys.exit(1)
     else:
         if not args.name:
             print("Error: --name is required when parsing PDF statements directly.", file=sys.stderr)
@@ -514,10 +520,7 @@ def main() -> None:
             if not os.path.isdir(args.dir):
                 print(f"Error: Directory not found: {args.dir}", file=sys.stderr)
                 sys.exit(1)
-            for root, _dirs, files in os.walk(args.dir):
-                for file in files:
-                    if file.lower().endswith(".pdf"):
-                        pdf_files.append(os.path.join(root, file))
+            pdf_files = discover_pdf_files(args.dir, recursive=not args.no_recursive)
             if not pdf_files:
                 print(f"Error: No PDF files found in directory {args.dir}", file=sys.stderr)
                 sys.exit(1)
@@ -531,23 +534,36 @@ def main() -> None:
             sort_files_by_date(pdf_files, args.sortformat)
 
         print(f"Found {len(pdf_files)} statement PDF(s). Parsing...")
-
         try:
-            for file_path in pdf_files:
-                print(f"  Parsing: {os.path.basename(file_path)}")
-                parsed_txs = parse_pdf(file_path, args.name, password, cards_mapping=cards_mapping, debug=args.debug)
-                for tx in parsed_txs:
-                    transactions.append({
-                        'date': tx.date,
-                        'description': tx.description,
-                        'points': tx.points,
-                        'amount': tx.amount,
-                        'card': tx.card,
-                        'account_type': getattr(tx, 'account_type', 'credit')
-                    })
-        except NameError:
-            print("Error: PDF parsing is not available because parse_statement.py is missing or invalid.", file=sys.stderr)
+            result = parse_pdf_batch(
+                pdf_files,
+                args.name,
+                password,
+                cards_mapping=cards_mapping,
+                debug=args.debug,
+                strict=args.strict,
+            )
+        except Exception as e:
+            print(f"Error parsing statements: {e}", file=sys.stderr)
             sys.exit(1)
+
+        if result.duplicates_removed:
+            print(f"Note: Deduplicated {result.duplicates_removed} overlapping transaction(s).")
+
+        if result.skipped_files:
+            print(f"Skipped {len(result.skipped_files)} statement(s):", file=sys.stderr)
+            for skipped_path, err in result.skipped_files:
+                print(f"  - {os.path.basename(skipped_path)}: {err}", file=sys.stderr)
+
+        for tx in result.merged_transactions:
+            transactions.append({
+                'date': tx.date,
+                'description': tx.description,
+                'points': tx.points,
+                'amount': tx.amount,
+                'card': tx.card,
+                'account_type': getattr(tx, 'account_type', 'credit')
+            })
 
     if not transactions:
         print("No transactions loaded or extracted. Exiting.", file=sys.stderr)
